@@ -31,8 +31,24 @@
 
 仓库不含手办 / 盲盒 / 3D 渲染素材，包括源图、mask、眼眶标注与生成产物。clone 后相关目录为空，需自行创建并放入素材，见 [docs/ASSETS.md](ASSETS.md)。
 
-`desktop_pet/ui_assets/chevron_down.png`（24×24，8KB）是本项目 UI 图标；如你的副本来自其他图标库，请按其许可署名或替换。
+`desktop_pet/ui_assets/chevron_down.png`（24×24）由本项目自绘，随代码以 MIT 许可发布，不依赖外部图标库。
 
 ## 四、上游参考
 
 项目设计与部分约定参考了 Anime2.5DRig、Petra、PachiPakuGen 等项目的公开思路，这些项目多为 MIT 系许可；本仓库未复制其代码。
+
+## 五、设计参照（只读人设卡）
+
+`desktop_pet/persona_card.py` 与 `desktop_pet/persona.example.json` 在**概念层面**
+参照了以下公开项目 / 规范，**未复制其代码、资源或数据**，也未因此新增任何依赖：
+
+| 参照 | 借用的内容 | 许可 |
+|---|---|---|
+| wimipet-agent | 每只角色一个目录、`persona/<id>.json` 人设文件的**目录约定** | GPL-3.0；**若复制其代码则需按 GPL 处理，本仓库未复制** |
+| Character Card V3 规范 | 角色卡「规格字段 + 规格版本 + 名字 + 描述 / 人格 + 示例对话」的**概念与字段命名** | 规范文本，未附带代码；具体条款**未核对** |
+| code-abyss Persona Voice Card v1.0 | 全字段 **enum 或长度受限**、`additionalProperties: false`（封闭白名单）的**校验思路** | **未核对**，不默认 MIT |
+| chat-to-persona | 把口吻量化成可断言数字（句长 / 标点 / emoji 频率）的**思路** | **未核对** |
+
+本项目实现与上述项目相互独立：字段白名单、校验失败回默认口吻、只读不写盘、
+独立开关等行为均在本仓库自行实现与测试（`tests/test_persona_card.py`）。
+若后续确需引入其中任一项目的代码或数据，须先核对其许可并在此处更新署名与条款。

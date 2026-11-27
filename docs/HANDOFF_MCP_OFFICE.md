@@ -30,7 +30,7 @@
 | F6 | 回复落点唯一：`arbiter.request("interaction", "expr"/"bubble", ...)` | `pet_window.py:_chat_on_done` |
 | F7 | 优先级 `timeline(3) > interaction(2) > idle(1)`；通道白名单 = `blink/expr/gaze/body/bubble`；未知来源/通道直接拒 | `arbiter.py:21-22, 120-143` |
 | F8 | 每帧唯一状态源是 `arbiter.resolve()`；`_render_rgba` / `self.base` 只在重建时烘焙 | `pet_window.py:_update_state / _pick_frame` |
-| F9 | memory 只由显式触发写入，按 SKU、tmp + `os.replace`、0600、不喂词表 | `memory_store.py` |
+| F9 | memory 只由显式触发写入，按桌宠（SKU + stem）、tmp + `os.replace`、0600、不喂词表 | `memory_store.py` |
 | F10 | TTS/ASR 只调外部命令，默认关，不进 CI 五包；TTS/ASR 已走后台线程 | `voice_io.py` / `chat_worker.py` |
 
 **结论**：W6 已经把「独立进程 + 窄协议 + 触发源」做完；MCP 不是从零做，

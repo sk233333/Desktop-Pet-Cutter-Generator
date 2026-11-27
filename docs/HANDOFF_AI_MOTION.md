@@ -35,6 +35,11 @@ AI 只给**几何参数**，不自由发明状态名。表情首期只开放 `jo
   只决定渲染取图；基态绑定 `smile→(joy,shy)`、`half→(sleepy,sad)`、
   `surprise→angry`。`surprise→angry` 是刻意美术口径：惊讶的圆眼复用
   angry 眉毛，不为「怒」单开状态名。
+- 缺覆盖层 PNG 时不再 no-op：`ai_expression.fallback_state()` 把覆盖层键
+  降级到基态（`joy/shy→smile`、`sleepy/sad→half`、`angry→surprise`），
+  `pet_window._expr_frame` 用 `render_state` 交给 `ExprBank`；无 smile
+  覆盖层时 `joy/shy` 退到 `half`。降级表只影响渲染，AI 可选键仍由
+  `derive_allowed()` 封闭，不新增 STATES。
 - 主界面已不提供 AI 切割入口（2026-11-20 移除）：图片组只保留「手动框选」，
   框内像素由 SAM/GrabCut 完成；视觉模型不再参与主界面抠图，图片不上传。
 - `ai_cut_box.py`、`_AICutPromptDialog`、`_ai_cut_flow`、`ck_outline`、
@@ -51,7 +56,7 @@ AI 只给**几何参数**，不自由发明状态名。表情首期只开放 `jo
 | `expr_state.py` | 零字节保护（`7531ff3`）；不新增 STATES |
 | `pet_window.py` | `_load_expr_overlays()` + `_expr_frame()`：`smile→(joy,shy)` / `half→(sleepy,sad)` / `surprise→angry`；缺文件回退 |
 | `ui_app.py` | 齿轮旁 AI 模型接口按钮 / 弹窗、动作参数页入口、后台 QThread、勾选弹窗、写后同步画布、切割质检 |
-| `memory_store.py` | 按 SKU 长期记忆：显式触发、原子写、0600、sku 守卫 |
+| `memory_store.py` | 按桌宠（SKU + stem）长期记忆：显式触发、原子写、0600、键守卫 |
 | `agent_bridge.py` | 独立 Agent 的 JSONL/stdio 窄协议；触发源，不做状态源 |
 | `voice_io.py` | 可选 TTS / ASR 外部命令；默认关、无新依赖 |
 | `cut_quality.py` | 只读切割质检：白边 / 阴影 / 软边 / 覆盖率 / 毛刺 |
@@ -157,7 +162,7 @@ JSON 对象；勾选项为空；覆盖层渲染为空（缺眼睛标注）；写
   不加 `"agent": 2`；不塞 Qt 主线程；崩了桌宠回 idle。
   `mood_hint` / 模式化主动陪伴归这里。已落地 `agent_bridge.py`，
   `agent.json` 的 `agent` 段默认关闭。
-- **按 SKU memory**：`~/.config/desktop_pet/memory/<sku>.json`，用户层、
+- **按桌宠记忆**：`~/.config/desktop_pet/memory/<sku>--<stem>.json`，用户层、
   gitignore、不走 `commit_changes()`；自己原子写 `tmp + os.replace`；
   显式触发词才写、结构化条目、不存聊天全文；sku 文件名过
   `^[A-Za-z0-9_-]+$` 守卫；warn 按 sku 去重；不喂 `derive_allowed()`；
