@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip(
     "PyQt6",
-    reason="设计结果：本文件 4 条用例需要 QApplication，CI 五包按 D 档不装 "
+    reason="设计结果：本文件 GUI 用例需要 QApplication，CI 五包按 D 档不装 "
            "PyQt6；禁止靠给 CI 加 PyQt6 来消掉这条 skip",
 )
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -26,12 +26,33 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from anim import gaze_frame, make_blink_frames, resize_rgba  # noqa: E402
 from mouth_runtime_utils import ROOT, make_sku, win  # noqa: E402
+import auth_ui  # noqa: E402
+import expr_alias  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
 def qapp():
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+def test_chat_composer_send_state(qapp):
+    """说句话输入框：空白不可发、超长不可发、正常文本可发。"""
+    from pet_window import ChatComposer
+
+    d = ChatComposer()
+    assert d.send_btn.isEnabled() is False       # 空
+    d.edit.setPlainText("   ")
+    assert d.send_btn.isEnabled() is False       # 只有空白
+    d.edit.setPlainText("今天有点累")
+    assert d.send_btn.isEnabled() is True
+    d.edit.setPlainText("x" * (ChatComposer.MAX_CHARS + 1))
+    assert d.send_btn.isEnabled() is False       # 超长
+    d.edit.setPlainText(" 今天有点累 ")
+    got = []
+    d.sent.connect(got.append)
+    d._submit()
+    assert got == ["今天有点累"]
 
 
 def test_tm3_no_overlay_four_paths_match_asset(tmp_path):
@@ -330,3 +351,123 @@ def test_tm4_zero_writes_and_200_frames(tmp_path):
 
     after = [(p.read_bytes(), p.stat().st_mtime_ns) for p in paths]
     assert before == after
+
+
+# ---------------------------------------------------------------- AUTH 界面冒烟
+def test_auth_cloud_inbox_dialog_default_off_never_networks():
+    dlg = auth_ui.CloudInboxDialog(cfg={"cloud": {"inbox": {}}},
+                                   executor=lambda aid, event: True)
+    try:
+        assert dlg.btn_pull.isEnabled() is False
+        assert dlg.btn_poll.isEnabled() is False
+        assert dlg.btn_run.isEnabled() is False
+        assert dlg.tb_events.rowCount() == 0
+        assert "enabled：关" in dlg.lbl_state.text()
+    finally:
+        dlg.reject()
+
+
+def test_auth_cloud_inbox_dialog_ready_requires_all_four(monkeypatch):
+    monkeypatch.setenv("DESKTOP_PET_INBOX_KEY", "secret")
+    cfg = {"cloud": {"inbox": {
+        "enabled": True, "consent": True,
+        "base_url": "https://example.test",
+        "key_env": "DESKTOP_PET_INBOX_KEY",
+    }}}
+    dlg = auth_ui.CloudInboxDialog(cfg=cfg,
+                                   executor=lambda aid, event: True)
+    try:
+        assert dlg.btn_pull.isEnabled() is True
+        assert "密钥环境变量：DESKTOP_PET_INBOX_KEY（已设置）" \
+            in dlg.lbl_state.text()
+        assert "secret" not in dlg.lbl_state.text()
+    finally:
+        dlg.reject()
+
+
+def test_auth_expr_alias_dialog_lists_table_and_resolves():
+    dlg = auth_ui.ExprAliasDialog()
+    try:
+        assert dlg.tb.rowCount() == len(expr_alias.dump_table())
+        dlg.ed_alias.setText("happy")
+        dlg.ed_allowed.setText("joy,sleepy")
+        dlg._resolve()
+        assert "joy" in dlg.lbl_result.text()
+        assert "在允许范围内" in dlg.lbl_result.text()
+    finally:
+        dlg.accept()
+
+
+def test_auth_text_guide_dialog_shows_config_and_no_auto_run():
+    dlg = auth_ui.TextGuideDialog(
+        cfg={"cutout": {"text_guide": {"enabled": False}}},
+        image_path="/tmp/not-used.png")
+    try:
+        assert "enabled=关" in dlg.lbl_conf.text()
+        assert dlg.ed_image.text() == "/tmp/not-used.png"
+        assert dlg.lbl_status.text().startswith("还没有识别")
+    finally:
+        dlg.reject()
+
+
+def test_pet_pack_keeps_hidden_windows_and_restarts_timer():
+    """设置 / 模态窗打开时桌宠被隐藏；恢复可见后要能继续动、表情继续切。"""
+    from pet_window import PetPack
+
+    app = QApplication.instance() or QApplication([])
+    pack = PetPack()
+    pack.started = True
+
+    class _W:
+        fps = 10
+        _wayland = False
+
+        def __init__(self):
+            self.visible = True
+            self.ticks = 0
+
+        def isVisible(self):
+            return self.visible
+
+        def tick(self):
+            self.ticks += 1
+
+    w = _W()
+    pack.add(w)
+    pack.start()
+    pack.tick()
+    assert w.ticks == 1
+
+    w.visible = False
+    pack.tick()
+    assert w in pack.windows          # 隐藏的窗口不能被踢出名单
+    assert w.ticks == 1
+
+    w.visible = True
+    pack.start()                      # 恢复可见后重新拉起定时器
+    pack.tick()
+    assert w.ticks == 2
+    pack.timer.stop()
+    del app
+
+
+def test_token_limit_picker_presets_and_custom_values():
+    """档位直接选；自定义填任意正整数，越界也不出错。"""
+    import chat_contract as cc
+    from token_limit_ui import TokenLimitPicker
+
+    picker = TokenLimitPicker()
+    try:
+        assert picker.value() == cc.NORMAL_MAX_TOKENS
+        picker.set_value(4096)
+        assert picker.value() == 4096
+        assert picker.spin.isHidden()             # 档位模式不显示自定义框
+        picker.set_value(7000)                    # 非档位值自动切自定义
+        assert picker.value() == 7000
+        assert not picker.spin.isHidden()
+        picker.set_value(-3)
+        assert picker.value() == cc.MIN_MAX_TOKENS
+        picker.set_value(10 ** 12)
+        assert picker.value() == cc.MAX_CUSTOM_TOKENS
+    finally:
+        picker.deleteLater()
