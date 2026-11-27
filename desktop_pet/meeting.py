@@ -153,11 +153,11 @@ def role_config(base_cfg, role) -> dict:
     base = base_cfg if isinstance(base_cfg, dict) else {}
     chat = dict(base.get("chat")) if isinstance(base.get("chat"), dict) else {}
     override = role.get("chat") if isinstance(role.get("chat"), dict) else {}
-    for key in ("base_url", "model", "key_env"):
+    for key in ("base_url", "model", "key_env", "key_file"):
         val = _as_text(override.get(key))
         if val:
             chat[key] = val
-    for key in ("timeout_ms", "retry"):
+    for key in ("timeout_ms", "retry", "max_tokens"):
         if key in override:
             val = _as_int(override.get(key), -1)
             if val >= 0:
@@ -165,6 +165,9 @@ def role_config(base_cfg, role) -> dict:
     json_mode = _as_text(override.get("json_mode"))
     if json_mode:
         chat["json_mode"] = json_mode
+    if "search" in override:
+        # 联网搜索开关按角色透传；各角色可以绑支持搜索的 provider
+        chat["search"] = override["search"]
     chat["enabled"] = True           # 仅本次请求副本；落到硬盘的值不变
     cfg = dict(base)
     cfg["chat"] = chat
@@ -263,10 +266,30 @@ def make_ask(base_cfg, *, stream=None):
 
 
 def _loads(raw: str):
+    """容忍 Markdown 围栏与前后说明，只取第一个 JSON 对象。"""
     try:
         return json.loads(raw)
     except (TypeError, ValueError):
+        pass
+    if not isinstance(raw, str):
         return None
+    if "```" in raw:
+        parts = raw.split("```")
+        if len(parts) >= 3:
+            block = parts[1].lstrip()
+            if block.lower().startswith("json"):
+                block = block[4:]
+            try:
+                return json.loads(block.strip())
+            except (TypeError, ValueError):
+                pass
+    i, j = raw.find("{"), raw.rfind("}")
+    if 0 <= i < j:
+        try:
+            return json.loads(raw[i:j + 1])
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def discuss(base_cfg, plan: str, *, cfg=None, ask=None,
