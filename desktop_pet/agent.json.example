@@ -5,9 +5,12 @@
     "model": "<由用户按服务方官方文档填写>",
     "key_env": "DESKTOP_PET_API_KEY",
     "thinking": false,
+    "search": false,
     "timeout_ms": 8000,
     "max_tokens": 120,
     "history": 10,
+    "bubble_chars": 120,
+    "bubble_hold_ms": 0,
     "json_mode": "object",
     "retry": 0,
     "usage_log": false,
@@ -51,6 +54,7 @@
     "enabled": false,
     "max_agents": 3,
     "max_rounds": 2,
+    "max_chars": 400,
     "timeout_ms": 8000
   },
   "cloud": {
@@ -58,7 +62,35 @@
     "consent": false,
     "base_url": "",
     "key_env": "",
-    "timeout_ms": 8000
+    "timeout_ms": 8000,
+    "inbox": {
+      "enabled": false,
+      "consent": false,
+      "base_url": "",
+      "key_env": "",
+      "poll_ms": 30000,
+      "max_events": 5,
+      "actions_allow": [],
+      "receipt": false,
+      "timeout_ms": 8000
+    }
+  },
+  "cutout": {
+    "text_guide": {
+      "enabled": false,
+      "backend": "command",
+      "runner": [],
+      "prompt": "",
+      "weight_key": "grounding_dino",
+      "timeout_ms": 15000,
+      "score_threshold": 0.3,
+      "device": "cpu"
+    }
+  },
+  "ai_expression": {
+    "enabled": false,
+    "alias": true,
+    "hold_ms": 1200
   },
   "weights": {
     "sam2": "",
@@ -68,5 +100,11 @@
     "enabled": false,
     "tts": "",
     "asr": ""
+  },
+  "mcp": {
+    "allow_ask": false
+  },
+  "persona": {
+    "enabled": false
   }
 }

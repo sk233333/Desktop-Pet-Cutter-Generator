@@ -139,6 +139,103 @@ def test_http_error_propagates_to_worker_layer(monkeypatch):
         list(cp.stream_chat(_cfg(), "sys", []))
 
 
+# ---------------------------------------------------------------- 严格停止
+def test_cancel_token_closes_bound_response_once():
+    token = cp.CancelToken()
+    closed = []
+
+    class _Closable:
+        def close(self):
+            closed.append(1)
+
+    token.bind(_Closable())
+    assert token.cancelled is False
+    token.cancel()
+    assert token.cancelled is True
+    assert closed == [1]
+    token.cancel()                    # 重复取消：不抛错、不重复关闭
+    assert closed == [1]
+
+
+def test_cancel_token_bind_after_cancel_closes_immediately():
+    token = cp.CancelToken()
+    closed = []
+
+    class _Closable:
+        def close(self):
+            closed.append(1)
+
+    token.cancel()
+    token.bind(_Closable())
+    assert closed == [1]
+    token.unbind()                    # 没有登记过也不报错
+
+
+def test_iter_sse_raises_when_cancelled_midway():
+    token = cp.CancelToken()
+    got = []
+    with pytest.raises(RuntimeError):
+        for obj in cp._iter_sse(_Resp([
+                'data: {"choices":[{"delta":{"content":"a"}}]}',
+                'data: {"choices":[{"delta":{"content":"b"}}]}',
+                "data: [DONE]"]), token):
+            got.append(obj)
+            token.cancel()            # 收到第一条后停止，后面不再读
+    assert len(got) == 1
+
+
+def test_iter_sse_maps_closed_response_error_to_cancelled():
+    token = cp.CancelToken()
+
+    class _Closed:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            token.cancel()            # 另一线程关掉响应后，底层 fp 变 None
+            raise AttributeError("'NoneType' object has no attribute 'peek'")
+
+    with pytest.raises(RuntimeError, match="已取消"):
+        list(cp._iter_sse(_Closed(), token))
+
+
+def test_stream_chat_stops_yielding_after_cancel(monkeypatch):
+    monkeypatch.setenv("A1_TEST_KEY", "dummy")
+    token = cp.CancelToken()
+
+    def fake(req, timeout=None):
+        return _Resp([
+            'data: {"choices":[{"delta":{"content":"一"}}]}',
+            'data: {"choices":[{"delta":{"content":"二"}}]}',
+            "data: [DONE]",
+        ])
+
+    monkeypatch.setattr(cp.urllib.request, "urlopen", fake)
+    pieces = []
+    with pytest.raises(RuntimeError):
+        for piece in cp.stream_chat(_cfg(), "sys", [], cancel=token):
+            pieces.append(piece)
+            token.cancel()
+    assert pieces == ["一"]           # 取消后不再产出后续 token
+
+
+def test_stream_chat_precancelled_makes_no_read(monkeypatch):
+    monkeypatch.setenv("A1_TEST_KEY", "dummy")
+    token = cp.CancelToken()
+    token.cancel()
+    closed = []
+
+    def fake(req, timeout=None):
+        resp = _Resp(['data: {"choices":[{"delta":{"content":"x"}}]}'])
+        resp.close = lambda: closed.append(1)
+        return resp
+
+    monkeypatch.setattr(cp.urllib.request, "urlopen", fake)
+    with pytest.raises(RuntimeError):
+        list(cp.stream_chat(_cfg(), "sys", [], cancel=token))
+    assert closed == [1]
+
+
 def test_json_mode_object_sends_response_format_and_prompt(monkeypatch):
     monkeypatch.setenv("A1_TEST_KEY", "dummy")
     captured = {}
@@ -260,6 +357,24 @@ def test_safe_parse_valid_keeps_fields():
     assert reply == {"text": "嗨", "emotion": "half", "action": "none"}
 
 
+def test_parse_json_reply_tolerates_search_wrapping():
+    obj = '{"text":"涨了","emotion":"normal","action":"none"}'
+    fenced = f"根据搜索结果：\n```json\n{obj}\n```\n[1] https://example.com"
+    assert cc.parse_json_reply(fenced, None)["text"] == "涨了"
+    embedded = f"说明 {obj} 引用 [2]"
+    assert cc.parse_json_reply(embedded, None)["text"] == "涨了"
+    assert cc.parse_json_reply("纯文本没有 JSON", None) is None
+
+
+def test_search_enabled_resolves_global_and_profile():
+    assert cp.search_enabled({"chat": {"search": True}}) is True
+    assert cp.search_enabled({"chat": {"search": False}}) is False
+    cfg = {"provider": "x", "chat": {"search": True},
+           "profiles": {"x": {"search": {"field": "web_search_options",
+                                         "value": {}}}}}
+    assert cp.search_enabled(cfg) is True
+
+
 def test_partial_text_streams_only_text_field():
     assert cc.partial_text('{"text":"你') == "你"
     assert cc.partial_text('{"text":"你好","emotion":"half"}') == "你好"
@@ -290,6 +405,123 @@ def test_derive_allowed_excludes_blink():
                                   "wink_r", "smile"]
 
 
+def _capture_body(monkeypatch, cfg, **kwargs):
+    monkeypatch.setenv("A1_TEST_KEY", "dummy")
+    captured = {}
+
+    def fake(req, timeout=None):
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _Resp(["data: [DONE]"])
+
+    monkeypatch.setattr(cp.urllib.request, "urlopen", fake)
+    list(cp.stream_chat(cfg, "sys", [], **kwargs))
+    return captured["body"]
+
+
+def test_search_off_by_default(monkeypatch):
+    body = _capture_body(monkeypatch, _cfg())
+    assert "enable_search" not in body
+    assert "web_search_options" not in body
+
+
+def test_search_true_sends_enable_search(monkeypatch):
+    body = _capture_body(monkeypatch, _cfg(search=True))
+    assert body["enable_search"] is True
+
+
+def test_search_mode_omits_response_format(monkeypatch):
+    """联网搜索时不发 json_object：部分中转会忽略或直接拒绝这种组合。"""
+    body = _capture_body(monkeypatch, _cfg(search=True))
+    assert "response_format" not in body
+
+
+def test_bubble_chars_config_and_clamp_override():
+    assert cc.bubble_chars({}) == 120
+    assert cc.bubble_chars({"chat": {"bubble_chars": 40}}) == 40
+    assert cc.bubble_chars({"chat": {"bubble_chars": 9999}}) == 400
+    out = cc.clamp({"text": "x" * 200, "emotion": "normal",
+                    "action": "none"}, {}, 50)
+    assert len(out["text"]) == 50
+
+
+def test_search_spec_can_rename_field(monkeypatch):
+    body = _capture_body(monkeypatch, _cfg(
+        search={"field": "web_search_options", "value": {}}))
+    assert body["web_search_options"] == {}
+    assert "enable_search" not in body
+
+
+def test_search_profile_spec_used_when_chat_true(monkeypatch):
+    cfg = _cfg(search=True)
+    cfg["profiles"]["p"]["search"] = {"field": "enable_search",
+                                      "value": "force"}
+    body = _capture_body(monkeypatch, cfg)
+    assert body["enable_search"] == "force"
+
+
+def test_sku_search_override_wins(monkeypatch):
+    cfg = _cfg(search=True)
+    cfg["skus"] = {"bgy": {"chat": {
+        "search": {"field": "web_search_options",
+                   "value": {"search_context_size": "low"}}}}}
+    body = _capture_body(monkeypatch, cfg, sku="bgy")
+    assert body["web_search_options"] == {"search_context_size": "low"}
+    assert "enable_search" not in body
+
+
+def test_probe_search_uses_one_token_and_disconnects(monkeypatch):
+    monkeypatch.setenv("A1_TEST_KEY", "dummy")
+    seen = {}
+
+    class Resp:
+        closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            Resp.closed = True
+
+        def __iter__(self):
+            return iter([
+                b'data: {"choices":[{"delta":{"content":"1"}}]}\n',
+                b"data: [DONE]\n",
+            ])
+
+    def fake(req, timeout=None):
+        seen.update(json.loads(req.data.decode("utf-8")))
+        return Resp()
+
+    monkeypatch.setattr(cp.urllib.request, "urlopen", fake)
+    ok, msg = cp.probe_search(_cfg())
+
+    assert ok is True and "接受" in msg
+    assert seen["enable_search"] is True and seen["max_tokens"] == 1
+    assert "response_format" not in seen      # 探测不受 json_mode 干扰
+    assert [m["role"] for m in seen["messages"]] == ["system", "user"]
+    assert Resp.closed is True                 # 拿到首包就断开
+
+
+def test_probe_search_reports_unsupported_field(monkeypatch):
+    monkeypatch.setenv("A1_TEST_KEY", "dummy")
+
+    def fake(req, timeout=None):
+        raise urllib.error.HTTPError(
+            req.full_url, 400, "Bad Request", None, None)
+
+    monkeypatch.setattr(cp.urllib.request, "urlopen", fake)
+    ok, msg = cp.probe_search(_cfg())
+
+    assert ok is False and "400" in msg
+
+
+def test_pet_space_ai_menu_has_search_probe():
+    src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
+    assert "联网搜索…" in src
+    assert "_AISearchProbeWorker" in src
+    assert "_toggle_search" in src
+
+
 def test_derive_allowed_includes_wired_smile():
     allowed = cc.derive_allowed("bgy", STATES, {}, None)
     assert "smile" in allowed["emotion"]
@@ -314,6 +546,21 @@ def test_build_system_prompt_contains_vocab_and_no_blink():
     assert "不会眨眼" in prompt
 
 
+def test_build_system_prompt_injects_current_time():
+    """模型没有实时时钟：日期 / 时间必须由 prompt 给，不能让它自己猜。"""
+    import time
+
+    now = time.mktime((2026, 11, 21, 9, 30, 0, 0, 0, -1))
+    prompt = cc.build_system_prompt(
+        {"name": "小灰", "persona": "话少"}, {"emotion": ["normal"]},
+        now=now)
+    assert "2026年11月21日 09:30" in prompt
+    assert "星期" in prompt
+    # 元信息以纯值注入：不写「以它为准 / 不要自己推算」这类任务框架字样
+    assert "以「当前时间」为准" not in prompt
+    assert "不要自己推算" not in prompt
+
+
 def test_arbiter_rejects_agent_source_and_timeline_wins():
     a = arbiter.Arbiter()
     assert a.request("agent", "expr", "half", 1000, 0) is False
@@ -332,7 +579,9 @@ def test_bubble_priority_and_streaming_guard_shape():
     assert a.request("idle", "bubble", "♪", 600, 1000) is False
     assert a.request("idle", "gaze", (1.0, 1.0), 600, 1000) is True
     src = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
-    assert 'if eff.get("bubble") and not self._chat_streaming:' in src
+    assert 'if eff.get("bubble") and not self._chat_busy():' in src
+    assert "def _chat_busy(self)" in src
+    assert "def _feedback_bubble(self" in src
 
 
 def test_pet_window_has_no_legacy_state_writes():
@@ -342,7 +591,7 @@ def test_pet_window_has_no_legacy_state_writes():
         assert forbidden not in src
     assert 'request("interaction", "expr"' in src
     assert 'def _bubble(self, text: str, state: str = "normal", hold_ms: int = 2000)' in src
-    assert src.count("feedback.connect(self._bubble)") == 2
+    assert src.count("feedback.connect(self._feedback_bubble)") == 2
 
 
 def test_arbiter_matrix_bytes_and_contract_isolated():
