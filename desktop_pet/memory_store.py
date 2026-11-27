@@ -32,6 +32,15 @@ def valid_sku(sku) -> bool:
     return isinstance(sku, str) and bool(SKU_RE.fullmatch(sku))
 
 
+def pet_key(sku, stem="") -> str:
+    """把「SKU + stem」拼成可落盘的键；没有 stem 时退回 SKU。
+
+    记忆 / 聊天记录都按这个键落盘，保证同 SKU 的多只桌宠各存各的。
+    """
+    sku, stem = str(sku or "").strip(), str(stem or "").strip()
+    return f"{sku}--{stem}" if sku and stem else sku
+
+
 def memory_path(sku, root=None) -> Path | None:
     """sku 不合法时返回 None（调用侧静默跳过，不写任何文件）。"""
     if not valid_sku(sku):

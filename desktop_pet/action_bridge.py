@@ -35,11 +35,6 @@ DEFAULT_USER_CFG = {
     "require_confirm": True,
     "bindings": {"double_tap": ""},
     "registry": {
-        "launch:wechat": {
-            "kind": "app", "label": "打开微信", "confirm": True,
-            "win": ["WeChat.exe"], "mac": ["WeChat"], "linux": ["wechat"],
-            "args": [], "single_instance": True,
-        },
         "launch:calculator": {
             "kind": "app", "label": "打开计算器", "confirm": False,
             "win": ["calc.exe"], "mac": ["Calculator"],

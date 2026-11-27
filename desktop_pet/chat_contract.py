@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+import time
 from pathlib import Path
 
 MAX_TEXT = 30          # 气泡文本上限
@@ -37,6 +39,7 @@ _DEFAULT_CHAT = {
     "model": "",
     "key_env": "DESKTOP_PET_API_KEY",
     "thinking": False,
+    "search": False,      # 服务端联网搜索参数，默认关；按 provider 声明字段
     "timeout_ms": 8000,
     "max_tokens": 120,
     "history": 10,
@@ -47,17 +50,39 @@ _DEFAULT_CHAT = {
     "key_file": "",       # 可选 0600 key 文件，环境变量优先
 }
 
+# 单次回复 token 上限：常用档位 + 自定义。
+# 档位按主流模型常见的输出上限取；自定义允许填任意正整数，只防溢出。
+TOKEN_PRESETS = (512, 1024, 2048, 4096, 8192, 16384, 32768)
+MIN_MAX_TOKENS = 1
+NORMAL_MAX_TOKENS = 1024
+REASONING_MAX_TOKENS = 32768
+MAX_CUSTOM_TOKENS = 1_000_000_000
+
 
 def _default_copy(default) -> dict | None:
     return None if default is None else dict(default)
 
 
-def build_system_prompt(persona: dict, allowed: dict, memories=None) -> str:
-    """按运行时词表拼 system prompt；词表为空时只留 normal / none。"""
+def _now_line(now=None) -> str:
+    """本地时间一行，带星期；模型没有实时时钟，必须由 prompt 提供。"""
+    t = time.localtime() if now is None else time.localtime(now)
+    week = "一二三四五六日"[t.tm_wday]
+    return time.strftime("%Y年%m月%d日 %H:%M", t) + f" 星期{week}"
+
+
+def build_system_prompt(persona: dict, allowed: dict, memories=None,
+                        now=None, persona_block: str = "") -> str:
+    """按运行时词表拼 system prompt；词表为空时只留 normal / none。
+
+    `persona_block` 是用户自备的只读人设卡（见 persona_card.py），
+    只拼进这一段；为空时 prompt 与原来完全一致。
+    """
     p = persona if isinstance(persona, dict) else {}
     name = str(p.get("name") or "桌宠")
     persona_text = str(p.get("persona") or "")
     style = str(p.get("style") or "一句口语，不超过 30 字")
+    card_block = str(persona_block or "").strip()
+    card_block = f"\n{card_block}\n" if card_block else ""
     emos = [str(x) for x in (allowed or {}).get("emotion") or []]
     acts = [str(x) for x in (allowed or {}).get("action") or []]
     if "normal" not in emos:
@@ -73,6 +98,8 @@ def build_system_prompt(persona: dict, allowed: dict, memories=None) -> str:
     return (
         f"你是{name}。{persona_text}\n"
         f"说话风格：{style}\n"
+        f"{card_block}"
+        f"当前时间：{_now_line(now)}\n"
         f"{memory_block}"
         "\n"
         "只输出严格 JSON（json），不要 markdown、不要解释、不要跳出角色：\n"
@@ -118,6 +145,37 @@ def safe_parse(raw: str, default=DEFAULT_REPLY) -> dict | None:
     return out
 
 
+_JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S | re.I)
+
+
+def parse_json_reply(raw: str, default=None) -> dict | None:
+    """先严格解析；失败时从代码围栏或前后说明里抠第一个 JSON 对象。
+
+    联网搜索常把正文写成「说明 + ```json ... ``` + 引用链接」，服务端也可能
+    忽略 ``response_format``。这里只做容错提取，字段校验仍交给 safe_parse。
+    """
+    got = safe_parse(raw, None)
+    if got is not None:
+        return got
+    if not isinstance(raw, str):
+        return _default_copy(default)
+    text = raw.strip()
+    if len(text) > MAX_RAW_TEXT * 2:
+        return _default_copy(default)
+    candidates = []
+    fence = _JSON_FENCE.search(text)
+    if fence:
+        candidates.append(fence.group(1))
+    start, end = text.find("{"), text.rfind("}")
+    if start >= 0 and end > start:
+        candidates.append(text[start:end + 1])
+    for cand in candidates:
+        got = safe_parse(cand.strip(), None)
+        if got is not None:
+            return got
+    return _default_copy(default)
+
+
 _TEXT_KEY = re.compile(r'"text"\s*:\s*"')
 
 
@@ -156,7 +214,19 @@ def partial_text(raw: str) -> str:
                 .replace('\\"', '"').replace("\\\\", "\\"))
 
 
-def clamp(reply: dict, allowed: dict) -> dict:
+def bubble_chars(cfg: dict) -> int:
+    """气泡最多显示多少字；默认 120，限制在 10–400。"""
+    chat = cfg.get("chat") if isinstance(cfg, dict) else None
+    chat = chat if isinstance(chat, dict) else {}
+    try:
+        n = int(chat.get("bubble_chars") or 120)
+    except (TypeError, ValueError):
+        n = 120
+    return max(10, min(400, n))
+
+
+def clamp(reply: dict, allowed: dict,
+          max_text: int = MAX_TEXT) -> dict:
     """把已解析的回复裁到词表内：越界 emotion → normal，action → none。"""
     r = reply if isinstance(reply, dict) else {}
     emos = (allowed or {}).get("emotion") or []
@@ -169,7 +239,8 @@ def clamp(reply: dict, allowed: dict) -> dict:
         emotion = "normal"
     if action not in acts:
         action = "none"
-    out = {"text": text[:MAX_TEXT], "emotion": emotion, "action": action}
+    limit = max_text if isinstance(max_text, int) and max_text > 0 else MAX_TEXT
+    out = {"text": text[:limit], "emotion": emotion, "action": action}
     hint = r.get("mood_hint")
     if hint in MOOD_KEYS:
         out["mood_hint"] = hint
@@ -259,7 +330,8 @@ def load_agent_config(path=None) -> dict:
     p = Path(path) if path else Path(__file__).with_name("agent.json")
     cfg = {"chat": dict(_DEFAULT_CHAT), "provider": "", "profiles": {},
            "skus": {}, "agent": {}, "voice": {}, "cloud": {},
-           "multi_agent": {}, "weights": {}, "routing": {}}
+           "multi_agent": {}, "weights": {}, "routing": {}, "mcp": {},
+           "persona": {}}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -277,7 +349,400 @@ def load_agent_config(path=None) -> dict:
         if isinstance(data.get(key), str):
             cfg[key] = data[key]
     for key in ("profiles", "skus", "agent", "voice", "cloud",
-                "multi_agent", "weights", "routing"):
+                "multi_agent", "weights", "routing", "mcp", "persona"):
         if isinstance(data.get(key), dict):
             cfg[key] = data[key]
     return cfg
+
+
+def mcp_ask_enabled(cfg: dict) -> bool:
+    """外部 MCP（如 Trae）能否让桌宠真正发一次对话请求。
+
+    默认关闭：必须 ``mcp.allow_ask=true`` 且 ``chat.enabled=true``；
+    外部工具触发的是真实付费请求，不能靠默认值打开。
+    """
+    mcp = cfg.get("mcp") if isinstance(cfg, dict) else None
+    return bool(isinstance(mcp, dict) and mcp.get("allow_ask") is True
+                and chat_enabled(cfg))
+
+
+def write_sku_persona(sku: str, name: str, persona: str,
+                      path=None) -> dict:
+    """更新 ``skus[sku]`` 的名字 / 人设，其它字段原样保留。
+
+    名字或人设为空时删掉对应字段；两者都空则移除该 SKU 条目。返回新配置。
+    只改 agent.json，不碰 manifest / 素材文件。
+    """
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    entry = dict(raw) if isinstance(raw, dict) else {}
+    name, persona = str(name or "").strip(), str(persona or "").strip()
+    if name:
+        entry["name"] = name
+    else:
+        entry.pop("name", None)
+    if persona:
+        entry["persona"] = persona
+    else:
+        entry.pop("persona", None)
+    if entry:
+        skus[sku] = entry
+    else:
+        skus.pop(sku, None)
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def apply_chat_profile(entry: dict, path=None) -> dict:
+    """只把已保存配置的接口字段写进 ``chat``。
+
+    不碰 ``skus`` / 人设 / 其它顶层配置——换模型不会顺带清掉 SKU。
+    ``entry`` 来自 ``model_profiles``：base_url / model / key_env / provider。
+    """
+    cfg = load_agent_config(path)
+    chat = cfg.setdefault("chat", {})
+    if not isinstance(chat, dict):
+        chat = cfg["chat"] = {}
+    chat["base_url"] = str(entry.get("base_url") or "").strip()
+    chat["model"] = str(entry.get("model") or "").strip()
+    chat["key_env"] = (str(entry.get("key_env") or "").strip()
+                       or "DESKTOP_PET_API_KEY")
+    cfg["provider"] = str(entry.get("provider") or "").strip()
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def sku_chat_override(cfg: dict, sku: str) -> dict:
+    """取 ``skus[sku].chat`` 的接口覆盖；没有 / 结构不对返回空 dict。"""
+    entry = (cfg.get("skus") or {}).get(str(sku or ""))
+    chat = entry.get("chat") if isinstance(entry, dict) else None
+    return chat if isinstance(chat, dict) else {}
+
+
+def apply_sku_chat_profile(sku: str, entry: dict, path=None) -> dict:
+    """把已保存配置绑到单个 SKU；只写 ``skus[sku].chat``。
+
+    名字 / 人设 / 其它 SKU / 全局 ``chat`` 都不动。换绑只影响这一只桌宠。
+    """
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    chat = {
+        "base_url": str(entry.get("base_url") or "").strip(),
+        "model": str(entry.get("model") or "").strip(),
+        "key_env": (str(entry.get("key_env") or "").strip()
+                    or "DESKTOP_PET_API_KEY"),
+        "provider": str(entry.get("provider") or "").strip(),
+    }
+    key_file = str(entry.get("key_file") or "").strip()
+    if key_file:
+        chat["key_file"] = key_file
+    prev = slot.get("chat") if isinstance(slot.get("chat"), dict) else {}
+    # 换接口不重置这只桌宠单独设过的联网搜索开关
+    if prev.get("search") is not None:
+        chat["search"] = prev["search"]
+    if not chat["base_url"] or not chat["model"]:
+        raise ValueError("配置缺少 base_url 或 model")
+    slot["chat"] = chat
+    skus[sku] = slot
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def clear_sku_chat_profile(sku: str, path=None) -> dict:
+    """解除该 SKU 的接口绑定，回到全局 ``chat``；人设原样保留。"""
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    if isinstance(raw, dict) and "chat" in raw:
+        slot = dict(raw)
+        slot.pop("chat", None)
+        if slot:
+            skus[sku] = slot
+        else:
+            skus.pop(sku, None)
+        save_agent_config(cfg, path)
+    return cfg
+
+
+def _pets_slot(sku_entry) -> dict:
+    """取 ``skus[sku].pets`` 子表；结构不对时返回空 dict。"""
+    pets = sku_entry.get("pets") if isinstance(sku_entry, dict) else None
+    return pets if isinstance(pets, dict) else {}
+
+
+def pet_entry(cfg: dict, sku: str, stem: str = "") -> dict:
+    """取某只桌宠自己的配置（``skus[sku].pets[stem]``）；没有返回 {}。
+
+    人设与接口绑定都按「SKU + stem」隔离，同 SKU 的其它桌宠互不影响。
+    """
+    entry = (cfg.get("skus") or {}).get(str(sku or ""))
+    slot = _pets_slot(entry).get(str(stem or "")) if stem else None
+    return slot if isinstance(slot, dict) else {}
+
+
+def resolve_persona(cfg: dict, sku: str, stem: str = "") -> dict:
+    """这只桌宠的人设：自己的 name / persona 优先，缺失才回落 SKU 级。
+
+    兼容旧配置（只写过 ``skus[sku]``）；``pets`` 子表不参与 system prompt。
+    """
+    entry = (cfg.get("skus") or {}).get(str(sku or ""))
+    base = dict(entry) if isinstance(entry, dict) else {}
+    base.pop("pets", None)
+    own = pet_entry(cfg, sku, stem)
+    for key in ("name", "persona"):
+        if key in own:
+            base[key] = own[key]
+    return base
+
+
+def write_pet_persona(sku: str, stem: str, name: str, persona: str,
+                      path=None) -> dict:
+    """只更新 ``skus[sku].pets[stem]`` 的名字 / 人设，不动同 SKU 其它桌宠。
+
+    名字或人设为空时删掉对应字段；两者都空则移除该桌宠自己的条目。
+    只改 agent.json，不碰 manifest / 素材文件。
+    """
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    name, persona = str(name or "").strip(), str(persona or "").strip()
+    if name:
+        own["name"] = name
+    else:
+        own.pop("name", None)
+    if persona:
+        own["persona"] = persona
+    else:
+        own.pop("persona", None)
+    if own:
+        pets[stem] = own
+    else:
+        pets.pop(stem, None)
+    if pets:
+        slot["pets"] = pets
+    else:
+        slot.pop("pets", None)
+    if slot:
+        skus[sku] = slot
+    else:
+        skus.pop(sku, None)
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def pet_chat_override(cfg: dict, sku: str, stem: str = "") -> dict:
+    """这只桌宠的接口绑定：自己的 chat 优先，缺字段回落 ``skus[sku].chat``。
+
+    按字段合并而不是整块覆盖：单只桌宠只补了 ``search`` / ``max_tokens``
+    时，接口与模型仍沿用 SKU 级绑定，不会掉回全局。
+    """
+    own = pet_entry(cfg, sku, stem).get("chat")
+    base = sku_chat_override(cfg, sku)
+    if isinstance(own, dict):
+        merged = dict(base)
+        merged.update(own)
+        return merged
+    return base
+
+
+def apply_pet_chat_profile(sku: str, stem: str, entry: dict, path=None) -> dict:
+    """把已保存配置绑到单只桌宠；不动同 SKU 其它桌宠与 SKU 级人设。"""
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    prev = own.get("chat") if isinstance(own.get("chat"), dict) else {}
+    chat = {
+        "base_url": str(entry.get("base_url") or "").strip(),
+        "model": str(entry.get("model") or "").strip(),
+        "key_env": (str(entry.get("key_env") or "").strip()
+                    or "DESKTOP_PET_API_KEY"),
+        "provider": str(entry.get("provider") or "").strip(),
+    }
+    key_file = str(entry.get("key_file") or "").strip()
+    if key_file:
+        chat["key_file"] = key_file
+    # 换接口不重置这只桌宠单独设过的 token 上限
+    if isinstance(prev.get("max_tokens"), int) and prev["max_tokens"] > 0:
+        chat["max_tokens"] = prev["max_tokens"]
+    # 联网搜索开关同理
+    if prev.get("search") is not None:
+        chat["search"] = prev["search"]
+    if not chat["base_url"] or not chat["model"]:
+        raise ValueError("配置缺少 base_url 或 model")
+    own["chat"] = chat
+    pets[stem] = own
+    slot["pets"] = pets
+    skus[sku] = slot
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def clamp_max_tokens(value, default: int = NORMAL_MAX_TOKENS) -> int:
+    """把 token 上限夹到 [1, MAX_CUSTOM_TOKENS]；非法值回落到 default。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        n = int(default)
+    return max(MIN_MAX_TOKENS, min(MAX_CUSTOM_TOKENS, n))
+
+
+def pet_max_tokens(cfg: dict, sku: str, stem: str = "") -> int:
+    """这只桌宠当前生效的 token 上限：自己设过用自己的，否则用全局。"""
+    own = pet_entry(cfg, sku, stem).get("chat")
+    own = own if isinstance(own, dict) else {}
+    try:
+        value = int(own.get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    if value > 0:
+        return value
+    chat = cfg.get("chat") if isinstance(cfg, dict) else None
+    chat = chat if isinstance(chat, dict) else {}
+    try:
+        value = int(chat.get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else NORMAL_MAX_TOKENS
+
+
+def write_pet_max_tokens(sku: str, stem: str, value, path=None) -> dict:
+    """只改这只桌宠的单次回复 token 上限；不动接口 / 人设 / 其它桌宠。"""
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    chat = dict(own.get("chat")) if isinstance(own.get("chat"), dict) else {}
+    chat["max_tokens"] = clamp_max_tokens(value)
+    own["chat"] = chat
+    pets[stem] = own
+    slot["pets"] = pets
+    skus[sku] = slot
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def write_pet_search(sku: str, stem: str, value, path=None) -> dict:
+    """只改这只桌宠的服务端联网搜索开关。
+
+    ``False`` 写成显式关闭（而不是删字段），这样全局 ``chat.search=true``
+    时也能把单只桌宠单独关掉。
+    """
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    if isinstance(value, dict):
+        field = str(value.get("field") or "").strip()
+        if not field:
+            raise ValueError("search.field 不能为空")
+        value = {"field": field, "value": value.get("value", True)}
+    else:
+        value = bool(value)
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    chat = dict(own.get("chat")) if isinstance(own.get("chat"), dict) else {}
+    chat["search"] = value
+    own["chat"] = chat
+    pets[stem] = own
+    slot["pets"] = pets
+    skus[sku] = slot
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def clear_pet_chat_profile(sku: str, stem: str, path=None) -> dict:
+    """解除这只桌宠的接口绑定，回到全局 ``chat``；人设与别人保持不动。
+
+    旧配置里若还留着 SKU 级 ``chat``，一并清掉——菜单这一项的语义是
+    「跟随全局」，否则点完仍会被 SKU 级旧绑定接住。
+    """
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    if not isinstance(raw, dict):
+        return cfg
+    slot = dict(raw)
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    own.pop("chat", None)
+    if own:
+        pets[stem] = own
+    else:
+        pets.pop(stem, None)
+    if pets:
+        slot["pets"] = pets
+    else:
+        slot.pop("pets", None)
+    slot.pop("chat", None)
+    if slot:
+        skus[sku] = slot
+    else:
+        skus.pop(sku, None)
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def save_agent_config(cfg: dict, path=None) -> Path:
+    """原子写回 agent.json；保留现有未知字段，权限 0600。
+
+    只应在用户显式切换开关时调用；不写密钥，只写 key_env 等配置。
+    """
+    p = Path(path) if path else Path(__file__).with_name("agent.json")
+    current = {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            current = raw
+    except (OSError, ValueError):
+        current = {}
+    for key, value in (cfg or {}).items():
+        current[key] = value
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.tmp{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(current, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp, p)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return p

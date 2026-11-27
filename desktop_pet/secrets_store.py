@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""API key 解析：环境变量优先，钥匙串与 0600 文件均为可选。
+"""API key 解析：环境变量优先，钥匙串 / 0600 文件 / AI 接口本地 key 依次兜底。
 
 默认路径与旧版一致：只读 ``chat.key_env`` 指向的环境变量，不 import
 任何第三方库。只有 ``chat.keyring is True`` 时才尝试 ``keyring``（未安装
 则静默跳过）；只有 ``chat.key_file`` 非空时才读文件，且 POSIX 下文件权限
-必须不向 group / others 开放，否则拒绝读取。钥匙串 / 文件都只是环境变量
-缺失时的后备，不会覆盖环境变量。
+必须不向 group / others 开放，否则拒绝读取。最后才尝试 ``ai_motion.json``
+里的 ``api_key``，且要求 ``key_env`` 与之一致。三级后备都不会覆盖环境变量。
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import stat
 from pathlib import Path
@@ -56,18 +57,40 @@ def _file_key(chat: dict) -> str:
         return ""
 
 
+def _ai_motion_key(cfg) -> str:
+    """对话 key_env 与 ai_motion.json 一致时，复用模型接口保存的本地 key。
+
+    只在环境变量 / 钥匙串 / 0600 文件都没有时兜底；key_env 不一致不跨用，
+    避免把另一套服务的 key 发到当前地址。
+    """
+    name = key_env_name(cfg)
+    path = Path(__file__).with_name("ai_motion.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    motion_env = str(data.get("key_env") or "DESKTOP_PET_AI_MOTION_KEY").strip()
+    if name != motion_env:
+        return ""
+    key = data.get("api_key")
+    return key.strip() if isinstance(key, str) else ""
+
+
 def resolve_key(cfg) -> str:
-    """环境变量 > 钥匙串 > 0600 文件；三者都没有时返回空串。"""
+    """环境变量 > 钥匙串 > 0600 文件 > AI 接口本地 key；都没有返回空串。"""
     chat = _chat(cfg)
     name = key_env_name(cfg)
     env = os.environ.get(name, "")
     if env:
         return env
-    return _keyring_key(chat, name) or _file_key(chat)
+    return (_keyring_key(chat, name) or _file_key(chat)
+            or _ai_motion_key(cfg))
 
 
 def key_source(cfg) -> str:
-    """只返回当前生效来源：``env`` / ``keyring`` / ``file`` / ``none``。"""
+    """只返回当前生效来源：env / keyring / file / ai_motion / none。"""
     chat = _chat(cfg)
     name = key_env_name(cfg)
     if os.environ.get(name, ""):
@@ -76,6 +99,8 @@ def key_source(cfg) -> str:
         return "keyring"
     if _file_key(chat):
         return "file"
+    if _ai_motion_key(cfg):
+        return "ai_motion"
     return "none"
 
 
@@ -88,12 +113,15 @@ def key_source_report(cfg) -> dict:
     keyring_available = importlib.util.find_spec("keyring") is not None
     ring_key = _keyring_key(chat, name) if keyring_enabled else ""
     file_key = _file_key(chat)
+    motion_key = _ai_motion_key(cfg)
     if env_set:
         source = "env"
     elif ring_key:
         source = "keyring"
     elif file_key:
         source = "file"
+    elif motion_key:
+        source = "ai_motion"
     else:
         source = "none"
     return {
@@ -103,5 +131,6 @@ def key_source_report(cfg) -> dict:
         "keyring_available": keyring_available,
         "key_file": str(chat.get("key_file") or "").strip(),
         "key_file_ok": bool(file_key),
+        "ai_motion_key": bool(motion_key),
         "source": source,
     }

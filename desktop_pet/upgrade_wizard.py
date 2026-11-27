@@ -40,6 +40,8 @@ class UpgradeWizard(QDialog):
         super().__init__(parent)
         self.setWindowTitle("能力补全向导")
         self.resize(1000, 740)
+        self.setMinimumSize(780, 560)
+        self.setSizeGripEnabled(True)
         # 只保存引用：关闭时不得 dispose / 重建，否则主窗口预览会黑
         self._engine = engine
         self._assets_root = assets_root

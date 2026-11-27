@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 
@@ -15,15 +16,19 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 try:
     from .agent_core import loop_config, parse_step_reply, run_loop
-    from .chat_contract import (build_system_prompt, clamp, retry_attempts,
-                                safe_parse)
-    from .chat_provider import stream_chat
+    from .chat_contract import (bubble_chars, build_system_prompt, clamp,
+                                parse_json_reply, retry_attempts)
+    from .chat_history_store import append_turn, pet_key
+    from .chat_provider import search_enabled, stream_chat
+    from .persona_card import guard_reply, persona_block
     from .usage_meter import record_usage
 except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
     from agent_core import loop_config, parse_step_reply, run_loop
-    from chat_contract import (build_system_prompt, clamp, retry_attempts,
-                               safe_parse)
-    from chat_provider import stream_chat
+    from chat_contract import (bubble_chars, build_system_prompt, clamp,
+                               parse_json_reply, retry_attempts)
+    from chat_history_store import append_turn, pet_key
+    from chat_provider import search_enabled, stream_chat
+    from persona_card import guard_reply, persona_block
     from usage_meter import record_usage
 
 
@@ -73,27 +78,51 @@ class AsrWorker(QThread):
             self.done.emit("")
 
 
+def _reason(exc) -> str:
+    """把异常压成一句能放到气泡里的原因；不带 key、不带整段响应。"""
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = ""
+        try:
+            body = exc.read().decode("utf-8", "replace")
+            data = json.loads(body)
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("code") or "")
+            elif isinstance(data, dict):
+                detail = str(data.get("message") or "")
+        except Exception:                    # noqa: BLE001 —— 只用于展示
+            detail = ""
+        return f"HTTP {exc.code}" + (f"：{detail[:80]}" if detail else "")
+    if isinstance(exc, urllib.error.URLError):
+        return f"网络错误：{exc.reason}"
+    text = str(exc).strip()
+    return text[:80] or exc.__class__.__name__
+
+
 class ChatWorker(QThread):
     chunk = pyqtSignal(str)      # 逐字 → 气泡 UI
     done = pyqtSignal(dict)      # clamp 后的 reply
-    failed = pyqtSignal()        # 静默信号，不带错误文本
+    failed = pyqtSignal(str)     # 一句话原因（HTTP 状态 / 缺 key / 网络）
 
     def __init__(self, cfg: dict, persona: dict, allowed: dict,
                  messages: list[dict], parent=None, *, sku: str = "",
-                 memories=None):
+                 stem: str = "", memories=None):
         super().__init__(parent)
         self.cfg = cfg
         self.persona = persona or {}
         self.allowed = allowed or {}
         self.messages = list(messages or [])
         self.sku = sku or ""
+        self.stem = stem or ""
         self.memories = list(memories or [])
 
     def _collect(self, sys_msg: str, messages: list[dict], *, emit: bool,
                  emitted: list):
         """跑一次 provider；``emitted[0]`` 记录是否已吐字。"""
         buf: list[str] = []
-        for token in stream_chat(self.cfg, sys_msg, messages, sku=self.sku):
+        for token in stream_chat(self.cfg, sys_msg, messages,
+                                 sku=self.sku, stem=self.stem):
             if self.isInterruptionRequested():
                 raise _Interrupted
             if not token:
@@ -112,11 +141,26 @@ class ChatWorker(QThread):
         for line in record_usage(self.cfg, "chat", text_in,
                                  str(reply.get("text") or "")):
             print(f"[usage] {line}", file=sys.stderr)
-        self.done.emit(clamp(reply, self.allowed))
+        self._save_turn(reply)
+        self.done.emit(clamp(reply, self.allowed, bubble_chars(self.cfg)))
+
+    def _save_turn(self, reply: dict):
+        """把本轮问答写到本地聊天记录；键为空 / 写盘失败都静默跳过。"""
+        user = ""
+        for m in reversed(self.messages):
+            if isinstance(m, dict) and m.get("role") == "user":
+                content = str(m.get("content") or "").strip()
+                if content and content != "继续下一步":
+                    user = content
+                    break
+        from .chat_history_store import pet_key
+        append_turn(pet_key(self.sku, self.stem), user,
+                    str(reply.get("text") or ""))
 
     def run(self):
-        sys_msg = build_system_prompt(self.persona, self.allowed,
-                                      self.memories)
+        sys_msg = build_system_prompt(
+            self.persona, self.allowed, self.memories,
+            persona_block=persona_block(self.sku, self.cfg))
         loop = loop_config(self.cfg)
         try:
             if loop["enabled"]:
@@ -134,16 +178,26 @@ class ChatWorker(QThread):
             try:
                 raw = self._collect(sys_msg, self.messages, emit=True,
                                     emitted=emitted)
-                reply = safe_parse(raw, None)
+                reply = parse_json_reply(raw, None)
+                if reply is None and search_enabled(
+                        self.cfg, sku=self.sku, stem=self.stem):
+                    # 联网搜索常让服务端忽略 response_format，直接返回带引用
+                    # 的普通文本；此时按正文显示，表情回中性，不算连接失败。
+                    plain = raw.strip()
+                    if plain:
+                        reply = {"text": plain, "emotion": "normal",
+                                 "action": "none"}
                 if reply is None:
                     raise ValueError("回复不是合法 JSON")
+                reply["text"] = guard_reply(
+                    str(reply.get("text") or ""), self.sku, self.cfg)
                 self._deliver(sys_msg, self.messages, reply)
                 return
             except _Interrupted:
                 raise
-            except Exception:
+            except Exception as exc:             # noqa: BLE001 —— 失败要能看见原因
                 if emitted[0] or attempt == attempts - 1:
-                    self.failed.emit()
+                    self.failed.emit(_reason(exc))
                     return
                 time.sleep(0.4)
 
@@ -180,14 +234,14 @@ class ChatWorker(QThread):
                               timeout_ms=loop["timeout_ms"])
         except _Interrupted:
             raise
-        except Exception:
-            self.failed.emit()
+        except Exception as exc:                 # noqa: BLE001 —— 失败要能看见原因
+            self.failed.emit(_reason(exc))
             return
         if not result.text and not result.change_set and not result.report:
-            self.failed.emit()
+            self.failed.emit("模型没有返回正文")
             return
         self._deliver(sys_msg, self.messages, {
-            "text": result.text,
+            "text": guard_reply(result.text, self.sku, self.cfg),
             "emotion": result.emotion,
             "action": result.action,
             "mood_hint": result.mood_hint,

@@ -51,6 +51,8 @@ class NewSkuWizard(QDialog):
         super().__init__(parent)
         self.setWindowTitle("新建 SKU")
         self.resize(900, 680)
+        self.setMinimumSize(720, 540)
+        self.setSizeGripEnabled(True)
         self._assets_root = assets_root
         self._config = config or load_config()
         if provider is None:

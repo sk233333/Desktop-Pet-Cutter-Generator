@@ -26,7 +26,7 @@
 左右相挤会互相推开，从上方砸到另一只会被弹起并滑向一侧，不会叠罗汉。
 
 操作：左键拖动/单击，滚轮缩放（保持脚底位置）；双击暂停；
-右键菜单可暂停、开关眨眼/视线/落地、放大/缩小/复位、退出这只桌宠、退出桌宠系统。
+右键菜单可暂停、开关眨眼/视线/落地、退出这只桌宠；滚轮缩放。
 注意：Wayland 合成器不允许客户端定位窗口，惯性/落地回弹/自由摆放都无法生效。
 启动时会自动改走 XWayland（xcb）；如需保留原生 Wayland，显式设置
 QT_QPA_PLATFORM=wayland（此时拖动退回系统级移动，没有落地回弹）。
@@ -47,11 +47,12 @@ from pathlib import Path
 import numpy as np
 from PyQt6.QtCore import (QPoint, QPointF, QRect, Qt, QTimer,
                           pyqtSignal)
-from PyQt6.QtGui import (QCursor, QFont, QGuiApplication, QImage, QPainter,
-                         QPixmap, QTransform)
+from PyQt6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage,
+                         QPainter, QPixmap, QTransform)
 from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QGridLayout,
+                             QGraphicsDropShadowEffect, QHBoxLayout,
                              QInputDialog, QLabel, QMenu, QMessageBox,
-                             QPushButton, QWidget)
+                             QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 try:
     from .anim import (HairField, PetAsset, blink_group_counts, blink_phases,
@@ -59,6 +60,7 @@ try:
                        group_eyes, make_blink_frames, resize_rgba, swing_all)
     from .action_bridge import ActionBridge
     from .arbiter import Arbiter, timeline_phase
+    from .ai_expression import fallback_state
     from .chat_contract import (chat_enabled, derive_allowed, load_agent_config,
                                 partial_text)
     from .manifest_io import active_eye_indices, read_manifest
@@ -73,6 +75,7 @@ except ImportError:  # 直接以脚本方式运行
                       group_eyes, make_blink_frames, resize_rgba, swing_all)
     from action_bridge import ActionBridge
     from arbiter import Arbiter, timeline_phase
+    from ai_expression import fallback_state
     from chat_contract import (chat_enabled, derive_allowed, load_agent_config,
                                partial_text)
     from manifest_io import active_eye_indices, read_manifest
@@ -195,6 +198,206 @@ class _DirPad(QWidget):
     def _pick(self, deg, on_pick):
         on_pick(deg)
         self.close()
+
+
+class _ComposerEdit(QPlainTextEdit):
+    """Enter 发送、Shift+Enter 换行；Esc 交给外层对话框关闭。"""
+
+    send = pyqtSignal()
+
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not (event.modifiers()
+                         & Qt.KeyboardModifier.ShiftModifier)):
+            self.send.emit()
+            return
+        super().keyPressEvent(event)
+
+
+class _ComposerHeader(QWidget):
+    """输入框顶部拖动条：无系统边框时也能移动窗口。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._drag = None
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.setToolTip("拖动这里移动输入框")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag = (event.globalPosition().toPoint()
+                          - self.window().frameGeometry().topLeft())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (self._drag is not None
+                and event.buttons() & Qt.MouseButton.LeftButton):
+            self.window().move(event.globalPosition().toPoint() - self._drag)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag = None
+        super().mouseReleaseEvent(event)
+
+
+class ChatComposer(QDialog):
+    """桌宠旁的小气泡输入框：圆角卡片、无系统边框、Enter 发送。"""
+
+    MAX_CHARS = 200
+
+    # 发送时只带文本；窗口由调用方决定是否复用。
+    sent = pyqtSignal(str)
+
+    _QSS = """
+    #chatCard {
+        background: #ffffff;
+        border: 2px solid #ffe0bd;
+        border-radius: 20px;
+    }
+    QLabel#composerTitle {
+        color: #9b6a1c; font-weight: 700; font-size: 13px;
+    }
+    QPushButton#composerClose {
+        background: transparent; border: none; color: #a8b6c4;
+        font-size: 17px; font-weight: 700; padding: 0;
+    }
+    QPushButton#composerClose:hover { color: #e2645b; }
+    QPlainTextEdit {
+        background: #fbfeff; border: 2px solid #e6eef9;
+        border-radius: 14px; padding: 6px 8px;
+        color: #4a5568; font-size: 14px;
+    }
+    QPlainTextEdit:focus { border-color: #62cdb8; }
+    QLabel#composerHint { color: #a8b6c4; font-size: 11px; }
+    QLabel#composerCount { color: #a8b6c4; font-size: 11px; }
+    QPushButton#composerSend {
+        background: #ffb057; color: #ffffff;
+        border: 2px solid #f29a3f; border-radius: 13px;
+        padding: 5px 16px; font-weight: 700;
+    }
+    QPushButton#composerSend:hover { background: #ffa445; }
+    QPushButton#composerSend:disabled {
+        background: #ffe2c2; border-color: #ffd4a8; color: #fffaf2;
+    }
+    """
+
+    def __init__(self, title: str = "说句话"):
+        super().__init__(None, Qt.WindowType.Tool
+                         | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        # 非模态、无父窗口：避免打开输入框时把桌宠一起藏掉，也方便拖动。
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setWindowTitle(title)
+        self.setFixedWidth(360)
+
+        card = QWidget(self)
+        card.setObjectName("chatCard")
+        card.setStyleSheet(self._QSS)
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(18)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(120, 150, 180, 70))
+        card.setGraphicsEffect(shadow)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 14)
+        outer.addWidget(card)
+
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 12, 16, 14)
+        lay.setSpacing(8)
+
+        head = _ComposerHeader()
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        title_lbl = QLabel(title)
+        title_lbl.setObjectName("composerTitle")
+        close = QPushButton("×")
+        close.setObjectName("composerClose")
+        close.setFixedSize(22, 22)
+        close.setToolTip("关闭（Esc）")
+        close.clicked.connect(self.close)
+        hl.addWidget(title_lbl)
+        hl.addStretch(1)
+        hl.addWidget(close)
+        lay.addWidget(head)
+
+        self.edit = _ComposerEdit()
+        self.edit.setPlaceholderText("想对我说什么？")
+        self.edit.setFixedHeight(68)
+        self.edit.send.connect(self._submit)
+        self.edit.textChanged.connect(self._sync)
+        lay.addWidget(self.edit)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        hint = QLabel("Enter 发送 · Shift+Enter 换行")
+        hint.setObjectName("composerHint")
+        self.count = QLabel(f"0/{self.MAX_CHARS}")
+        self.count.setObjectName("composerCount")
+        self.send_btn = QPushButton("发送")
+        self.send_btn.setObjectName("composerSend")
+        self.send_btn.clicked.connect(self._submit)
+        foot.addWidget(hint)
+        foot.addStretch(1)
+        foot.addWidget(self.count)
+        foot.addWidget(self.send_btn)
+        lay.addLayout(foot)
+
+        self._sync()
+        self.edit.setFocus()
+
+    def _sync(self):
+        text = self.edit.toPlainText()
+        n = len(text)
+        body = len(text.strip())
+        self.count.setText(f"{n}/{self.MAX_CHARS}")
+        self.count.setStyleSheet(
+            "color:#e2645b;font-size:11px;" if body > self.MAX_CHARS
+            else "color:#a8b6c4;font-size:11px;")
+        self.send_btn.setEnabled(0 < body <= self.MAX_CHARS)
+
+    def keyPressEvent(self, event):
+        # Esc 走 close()，让 WA_DeleteOnClose 生效，调用方引用也会清空。
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+    def _submit(self):
+        text = self.edit.toPlainText().strip()
+        if not text or len(text) > self.MAX_CHARS:
+            return
+        self.sent.emit(text)
+        self.close()
+
+    def show_near(self, anchor: QWidget):
+        """贴着桌宠弹出；非模态，桌宠继续显示、可移动。"""
+        self.adjustSize()
+        screen = QGuiApplication.screenAt(anchor.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        x = anchor.x() + anchor.width() // 2 - self.width() // 2
+        y = anchor.y() - self.height() - 10
+        if area is not None:
+            if y < area.top() + 8:
+                y = anchor.y() + anchor.height() + 10
+            x = max(area.left() + 8,
+                    min(x, area.right() - self.width() - 8))
+            y = max(area.top() + 8,
+                    min(y, area.bottom() - self.height() - 8))
+        self.move(int(x), int(y))
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.edit.setFocus()
 
 
 class PetWindow(QWidget):
@@ -322,7 +525,7 @@ class PetWindow(QWidget):
         try:
             self.actions = ActionBridge.for_asset(
                 asset, _ExprPort(self.arbiter, lambda: self.expr_enabled), self)
-            self.actions.feedback.connect(self._bubble)
+            self.actions.feedback.connect(self._feedback_bubble)
         except Exception:
             self.actions = None
 
@@ -331,11 +534,16 @@ class PetWindow(QWidget):
         self._chat_cfg = load_agent_config()
         self.chat_enabled = chat_enabled(self._chat_cfg)
         self.sku = asset.source.parent.name if getattr(asset, "source", None) else ""
+        # 人设 / 接口按「SKU + stem」隔离：同一 SKU 里多只桌宠互不串用
+        self.stem = (asset.source.stem
+                     if getattr(asset, "source", None) else "")
         self.chat_allowed = {"emotion": ["normal"], "action": []}
         self._chat_history: list[dict] = []
         self._chat_worker = None
+        self._composer = None              # 「说句话」非模态输入框
         self._chat_streaming = False
         self._chat_buf = ""
+        self._chat_active_until = 0.0      # AI 对话窗口：小对话在此期间让路
         self._chat_bubble_text = ""
         self._overlay_hint = None      # 语义提示：只改取图，不改状态名
         if self.chat_enabled or mcp:
@@ -489,6 +697,13 @@ class PetWindow(QWidget):
         """关闭时从同进程宠物组里摘掉，最后一只关掉后停掉共享定时器。"""
         if self._chat_worker is not None:
             self._chat_worker.requestInterruption()
+        if self._composer is not None:
+            self._composer.close()
+            self._composer = None
+        if self._bubble_lbl is not None:
+            self._bubble_lbl.close()
+            self._bubble_lbl.deleteLater()
+            self._bubble_lbl = None
         super().closeEvent(event)
         if self.pack is not None:
             self.pack.remove(self)
@@ -501,6 +716,12 @@ class PetWindow(QWidget):
 
     def body_width(self) -> int:
         return self.body_local[2] - self.body_local[0]
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        lbl = getattr(self, "_bubble_lbl", None)
+        if lbl is not None and not lbl.isHidden():
+            self._place_bubble()
 
     def _movable(self) -> bool:
         """拖动中的窗口视为被抓住，只推开别人；暂停的窗口也不主动挪。"""
@@ -521,7 +742,12 @@ class PetWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._place_bottom_right()
+        # 只在窗口落到了屏幕外（换显示器 / 分辨率变化）时重新落地；
+        # 设置窗口关闭后恢复显示不能把用户拖到过位置的桌宠挪回右下角。
+        scr = QApplication.primaryScreen()
+        if scr is not None and not scr.availableGeometry().intersects(
+                self.frameGeometry()):
+            self._place_bottom_right()
 
     # ---------- 动画 ----------
     def tick(self):
@@ -554,9 +780,9 @@ class PetWindow(QWidget):
         if eff is not None:
             self.arbiter.request("idle", "expr", eff.get("expr", "normal"),
                                  eff.get("hold_ms"), now_ms)
-            # 流式窗口内只屏蔽 idle→bubble，避免覆盖聊天气泡；
-            # expr / gaze / body 的 idle 写入照常。
-            if eff.get("bubble") and not self._chat_streaming:
+            # AI 对话等待 / 展示 / 说话期间屏蔽 idle→bubble：
+            # 随机小对话优先级低于 AI 对话，不能顶掉聊天气泡。
+            if eff.get("bubble") and not self._chat_busy():
                 self.arbiter.request("idle", "bubble", eff["bubble"],
                                      eff.get("hold_ms"), now_ms)
             g = self.director.gaze_at(time.monotonic())
@@ -681,7 +907,8 @@ class PetWindow(QWidget):
         return (not self.paused and self.expr_enabled
                 and (self._resolved.get("expr") or "normal") != "normal"
                 and (self.asset.expr_bank() is not None
-                     or bool(self._expr_overlays)))
+                     or bool(self._expr_overlays)
+                     or bool(self._expr_frames)))
 
     def _overlay_key_for(self, state: str) -> str:
         """按基态绑定挑覆盖层键；同基态多张时按固定优先级取第一张。
@@ -722,17 +949,22 @@ class PetWindow(QWidget):
             return self._expr_seq_frame(state)
         if state not in self._expr_pixmaps:
             # joy/sleepy/angry/sad/shy 不注册 STATES，只挂到已有状态上；
-            # 有覆盖层时优先，否则回退原状态贴片。
+            # 有覆盖层时优先；缺覆盖层则降级到基态（否则 apply 未知键 = no-op）。
             overlay_key = self._overlay_key_for(state)
+            render_state = state
+            if overlay_key == state:
+                render_state = fallback_state(state, self._smile is not None) \
+                    or state
             if state == "blink":
                 frames = self.raw_blink or self._blink_frames_from(self._render_rgba)
                 base = frames[-1] if frames else self._render_rgba
             elif overlay_key in self._expr_overlays:
                 base = self._expr_overlays[overlay_key].apply(self._render_rgba)
-            elif state == "smile" and self._smile is not None:
+            elif render_state == "smile" and self._smile is not None:
                 base = self._smile.apply(self._render_rgba)
             elif self.asset.expr_bank() is not None:
-                base = self.asset.expr_bank().apply(self._render_rgba, state)
+                base = self.asset.expr_bank().apply(self._render_rgba,
+                                                    render_state)
             else:
                 base = self._render_rgba
             # 贴片是在素材分辨率上烘焙的，先在原尺寸合成再缩到显示高度
@@ -1018,6 +1250,10 @@ class PetWindow(QWidget):
                                    self.asset.rgba.shape[:2])
             if ov is not None:
                 out[state] = ov
+        # B-1 配置期微笑几何没有独立状态；没有 joy 覆盖层时用它兜底，
+        # 让「生成微笑覆盖层」在运行时真正可见（含 mouth_dir 时不画嘴弧）。
+        if "joy" not in out and getattr(self, "_smile", None) is not None:
+            out["joy"] = self._smile
         return out
 
     def _load_expr_frames(self, item: dict | None) -> dict:
@@ -1359,26 +1595,62 @@ class PetWindow(QWidget):
             super().mouseDoubleClickEvent(event)
 
     # ---------- 动作气泡 ----------
+    def _feedback_bubble(self, text: str, state: str = "normal"):
+        """动作反馈气泡；AI 对话进行中直接让路，不顶掉聊天气泡。"""
+        if self._chat_busy():
+            return
+        self._bubble(text, state)
+
     def _bubble(self, text: str, state: str = "normal", hold_ms: int = 2000):
         """桌宠头顶的小气泡：动作反馈 / 聊天流式文本（表情由状态机自己管）。"""
         if not text:
             return
         if self._bubble_lbl is None:
-            lbl = QLabel(self)
+            # 独立置顶小窗：长回复可以换行、加宽，不会被桌宠窗口裁掉。
+            lbl = QLabel(None, Qt.WindowType.Tool
+                         | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
             lbl.setStyleSheet(
                 "QLabel{background:rgba(255,255,255,240);color:#4a5568;"
                 "border:2px solid #ffe4b6;border-radius:12px;"
                 "padding:6px 12px;font-size:13px;}")
-            lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            lbl.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            lbl.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,
+                             True)
+            lbl.setWordWrap(True)
             lbl.hide()
             self._bubble_lbl = lbl
         lbl = self._bubble_lbl
         lbl.setText(text)
+        fm = lbl.fontMetrics()
+        ideal = max((fm.horizontalAdvance(line)
+                     for line in text.splitlines()) or [0]) + 30
+        lbl.setFixedWidth(int(max(120, min(320, ideal))))
         lbl.adjustSize()
-        lbl.move(max(0, (self.width() - lbl.width()) // 2), 2)
+        self._place_bubble()
         lbl.show()
         lbl.raise_()
-        self._bubble_timer.start(int(hold_ms))
+        self._bubble_timer.start(max(800, int(hold_ms)))
+
+    def _place_bubble(self):
+        """把气泡放到主体上方；顶部放不下就翻到下方，并夹在屏幕内。"""
+        lbl = self._bubble_lbl
+        if lbl is None:
+            return
+        body = self.body_rect()
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        x = body.center().x() - lbl.width() // 2
+        y = body.top() - lbl.height() - 6
+        if area is not None:
+            if y < area.top() + 4:
+                y = body.bottom() + 6
+            x = max(area.left() + 4, min(x, area.right() - lbl.width() - 4))
+            y = max(area.top() + 4,
+                    min(y, area.bottom() - lbl.height() - 4))
+        lbl.move(int(x), int(y))
 
     def _hide_bubble(self):
         if self._bubble_lbl is not None:
@@ -1436,6 +1708,7 @@ class PetWindow(QWidget):
             manifest_path=(src.parent / "manifest.json") if src else None,
             stem=src.stem if src else "",
             notify=self._mcp_notify,
+            ask=self._mcp_ask,
             health={"chat_enabled": self.chat_enabled,
                     "voice": {"tts": tts_ready(self._chat_cfg),
                               "asr": asr_ready(self._chat_cfg)}},
@@ -1452,6 +1725,58 @@ class PetWindow(QWidget):
             return False
         done.wait(2.0)
         return bool(box.get("ok"))
+
+    def _mcp_ask(self, question: str, timeout_ms: int) -> dict:
+        """stdio 线程同步询问：读最新 agent.json → 人设 prompt → 收集全文。"""
+        try:
+            from .chat_contract import (build_system_prompt, load_agent_config,
+                                        mcp_ask_enabled, resolve_persona)
+            from .chat_history_store import append_turn, pet_key
+            from .chat_provider import stream_chat
+            from .persona_card import guard_reply, persona_block
+            from .usage_meter import record_usage
+        except ImportError:
+            from chat_contract import (build_system_prompt, load_agent_config,
+                                       mcp_ask_enabled, resolve_persona)
+            from chat_history_store import append_turn, pet_key
+            from chat_provider import stream_chat
+            from persona_card import guard_reply, persona_block
+            from usage_meter import record_usage
+        cfg = load_agent_config()
+        if not mcp_ask_enabled(cfg):
+            return {"ok": False,
+                    "error": "ask_pet 未开启：需要 mcp.allow_ask=true"
+                             " 且 chat.enabled=true"}
+        persona = resolve_persona(cfg, self.sku, self.stem)
+        sys_msg = build_system_prompt(
+            persona, self.chat_allowed,
+            persona_block=persona_block(self.sku, cfg, mode="task"))
+        messages = [{"role": "user", "content": question}]
+        box: dict = {}
+
+        def _run():
+            try:
+                box["text"] = "".join(
+                    t for t in stream_chat(cfg, sys_msg, messages,
+                                           sku=self.sku, stem=self.stem) if t)
+            except Exception as exc:      # 网络 / 解析错误都回给调用方
+                box["error"] = str(exc)
+
+        th = threading.Thread(target=_run, daemon=True)
+        th.start()
+        th.join(max(1.0, float(timeout_ms) / 1000.0))
+        if th.is_alive():
+            return {"ok": False, "error": "询问超时，模型暂未返回"}
+        if box.get("error"):
+            return {"ok": False, "error": box["error"]}
+        answer = guard_reply(str(box.get("text") or ""), self.sku, cfg).strip()
+        if not answer:
+            return {"ok": False, "error": "模型没有返回内容"}
+        append_turn(pet_key(self.sku, self.stem), question, answer)
+        record_usage(cfg, "chat", question, answer)
+        self._mcp_notify(answer[:200], "normal", None)
+        return {"ok": True, "sku": self.sku, "stem": self.stem,
+                "answer": answer}
 
     def _on_mcp_event(self, item):
         """GUI 线程唯一落点：气泡 + 表情仍只经 arbiter.request。"""
@@ -1499,6 +1824,30 @@ class PetWindow(QWidget):
                 self, "办公事件",
                 f"未投递：{result.get('reason') or 'unknown'}")
 
+    def _open_cloud_inbox(self):
+        """AUTH-01：收件箱 UI；执行只走 actions_allow 与现有 ActionBridge。"""
+        try:
+            from .auth_ui import CloudInboxDialog
+        except ImportError:
+            from auth_ui import CloudInboxDialog
+        cfg = load_agent_config()
+        self._chat_cfg = cfg
+
+        def _executor(action_id, event):
+            if self.actions is None:
+                return False
+            return bool(self.actions.dispatch(action_id))
+
+        CloudInboxDialog(self, cfg=cfg, executor=_executor).exec()
+
+    def _open_expr_alias(self):
+        """AUTH-03：只读别名表与归一测试；不新增 STATES。"""
+        try:
+            from .auth_ui import ExprAliasDialog
+        except ImportError:
+            from auth_ui import ExprAliasDialog
+        ExprAliasDialog(self).exec()
+
     def _open_usage_panel(self):
         """用量统计：只读类别累计；默认关时给开启提示。"""
         try:
@@ -1532,7 +1881,8 @@ class PetWindow(QWidget):
             from secrets_store import key_source_report
         rep = key_source_report(load_agent_config())
         names = {"env": "环境变量", "keyring": "系统钥匙串",
-                 "file": "0600 文件", "none": "未找到"}
+                 "file": "0600 文件", "ai_motion": "AI 生成接口本地 key",
+                 "none": "未找到"}
         if not rep["key_file"]:
             file_state = "未配置"
         elif rep["key_file_ok"]:
@@ -1545,9 +1895,11 @@ class PetWindow(QWidget):
             f"系统钥匙串：{'已启用' if rep['keyring_enabled'] else '关闭'}"
             f"（{'可用' if rep['keyring_available'] else '未安装'}）",
             f"0600 文件：{file_state}",
+            f"AI 生成接口 key："
+            f"{'已保存' if rep.get('ai_motion_key') else '无'}",
             f"当前来源：{names.get(rep['source'], '未找到')}",
             "",
-            "优先级：环境变量 → 钥匙串 → 0600 文件；"
+            "优先级：环境变量 → 钥匙串 → 0600 文件 → AI 接口本地 key；"
             "本对话框不显示 key 内容。",
         ]
         QMessageBox.information(self, "密钥来源", "\n".join(lines))
@@ -1561,7 +1913,7 @@ class PetWindow(QWidget):
         try:
             self.actions = ActionBridge.for_asset(
                 self.asset, _ExprPort(self.arbiter, lambda: self.expr_enabled), self)
-            self.actions.feedback.connect(self._bubble)
+            self.actions.feedback.connect(self._feedback_bubble)
         except Exception:
             self.actions = None
             return
@@ -1570,10 +1922,67 @@ class PetWindow(QWidget):
         self._bubble(tip, "surprise")
 
     # ---------- AI 对话（A1） ----------
+    def _chat_busy(self) -> bool:
+        """AI 对话占用的窗口：请求中 / 气泡展示 / 说话中。
+
+        随机小对话（idle bubble）与动作反馈在此期间一律让路，避免顶掉对话。
+        """
+        return (self._chat_worker is not None
+                or time.monotonic() < self._chat_active_until
+                or time.monotonic() < self._speak_until)
+
+    def _hold_chat_window(self, seconds: float = 6.5):
+        """把 AI 对话窗口向后推；与 6s 聊天气泡对齐并留一点余量。"""
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            return
+        if seconds > 0:
+            self._chat_active_until = max(self._chat_active_until,
+                                          time.monotonic() + seconds)
+
     def _chat_prompt(self):
-        text, ok = QInputDialog.getText(self, "说句话", "想对我说什么？")
-        if ok and text.strip():
-            self._chat_send(text.strip()[:200])
+        if self._chat_worker is not None:
+            self._bubble("等我回完这句…", "surprise", 1600)
+            return
+        if self._composer is not None:
+            self._composer.show()
+            self._composer.raise_()
+            self._composer.activateWindow()
+            self._composer.edit.setFocus()
+            return
+        dlg = ChatComposer()
+        dlg.sent.connect(lambda text: self._chat_send(text[:200]))
+        dlg.destroyed.connect(self._composer_closed)
+        self._composer = dlg
+        dlg.show_near(self)
+
+    def _composer_closed(self, *_):
+        self._composer = None
+
+    def _open_chat_history(self):
+        """打开这只桌宠的聊天记录窗口（窗口模块单独放，避免循环导入）。"""
+        try:
+            from .chat_history_store import pet_key
+        except ImportError:
+            from chat_history_store import pet_key
+        try:
+            from .chat_history_ui import ChatHistoryWindow
+        except ImportError:
+            from chat_history_ui import ChatHistoryWindow
+        win = getattr(self, "_history_win", None)
+        try:
+            if win is not None:
+                win.isVisible()
+        except RuntimeError:      # 窗口已销毁
+            win = None
+        key = pet_key(self.sku, self.stem)
+        if win is None:
+            win = ChatHistoryWindow(self, [key], key)
+            self._history_win = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
 
     def _chat_send(self, text: str):
         if not self.chat_enabled or self._chat_worker is not None:
@@ -1589,17 +1998,23 @@ class PetWindow(QWidget):
             keep = 20
         history = self._chat_history[-keep:] if keep else []
         messages = history + [{"role": "user", "content": text}]
-        persona = (self._chat_cfg.get("skus") or {}).get(self.sku) or {}
+        # 每次发送重读 agent.json：在桌宠空间改完 SKU 人设无需重启桌宠
         try:
-            from .memory_store import load_memory, memory_lines
+            from .chat_contract import load_agent_config, resolve_persona
         except ImportError:
-            from memory_store import load_memory, memory_lines
-        memories = memory_lines(load_memory(self.sku))
+            from chat_contract import load_agent_config, resolve_persona
+        self._chat_cfg = load_agent_config()
+        persona = resolve_persona(self._chat_cfg, self.sku, self.stem)
+        try:
+            from .memory_store import load_memory, memory_lines, pet_key
+        except ImportError:
+            from memory_store import load_memory, memory_lines, pet_key
+        memories = memory_lines(load_memory(pet_key(self.sku, self.stem)))
         self._chat_user_text = text
         self._chat_buf = ""
         self._chat_streaming = False
         w = ChatWorker(self._chat_cfg, persona, self.chat_allowed, messages,
-                       sku=self.sku, memories=memories)
+                       sku=self.sku, stem=self.stem, memories=memories)
         w.chunk.connect(self._chat_on_chunk)
         w.done.connect(self._chat_on_done)
         w.failed.connect(self._chat_on_failed)
@@ -1613,6 +2028,7 @@ class PetWindow(QWidget):
             return
         self._chat_streaming = True
         self._chat_buf += token
+        self._hold_chat_window()
         self._mark_speaking(0.8)
         # 流式内容是 JSON 原文，只把 text 字段的已到达部分冒进气泡
         self._bubble((partial_text(self._chat_buf) or "…")[-60:], hold_ms=2000)
@@ -1624,8 +2040,18 @@ class PetWindow(QWidget):
         self._set_overlay_hint(r.get("mood_hint"))
         self.arbiter.request("interaction", "expr", emotion, 3000)
         if text:
-            self.arbiter.request("interaction", "bubble", text, 6000)
+            chat = self._chat_cfg.get("chat") or {}
+            try:
+                fixed = int(chat.get("bubble_hold_ms") or 0)
+            except (TypeError, ValueError):
+                fixed = 0
+            # 0 = 按字数自动：短句 3s 起，长回复最多 12s。
+            hold = fixed if fixed > 0 else min(
+                12000, max(3000, 2000 + 90 * len(text)))
+            self.arbiter.request("interaction", "bubble", text, hold)
             self._chat_bubble_text = text
+            # 先占住对话窗口，再做动作：动作反馈不能把这句话顶掉
+            self._hold_chat_window(hold / 1000.0 + 0.5)
         self._chat_streaming = False
         action = str(r.get("action") or "none")
         if action != "none" and self.actions is not None:
@@ -1646,14 +2072,14 @@ class PetWindow(QWidget):
         if remember:
             try:
                 try:
-                    from .memory_store import append_memory
+                    from .memory_store import append_memory, pet_key
                 except ImportError:
-                    from memory_store import append_memory
-                append_memory(self.sku, remember)
+                    from memory_store import append_memory, pet_key
+                append_memory(pet_key(self.sku, self.stem), remember)
             except Exception:
                 pass
         if text:
-            self._mark_speaking(min(6.0, 0.06 * len(text) + 0.6))
+            self._mark_speaking(min(12.0, 0.06 * len(text) + 0.6))
             self._start_speak(text)
 
     def _mark_speaking(self, seconds: float):
@@ -1717,8 +2143,11 @@ class PetWindow(QWidget):
     def _asr_on_finished(self):
         self._asr_worker = None
 
-    def _chat_on_failed(self):
+    def _chat_on_failed(self, reason: str = ""):
+        """请求失败：清流式标记，并把原因显示在气泡里（不再静默）。"""
         self._chat_streaming = False
+        if reason:
+            self._bubble(f"连不上：{reason}"[:80], hold_ms=5000)
 
     def _chat_on_finished(self):
         self._chat_worker = None
@@ -1741,29 +2170,39 @@ class PetWindow(QWidget):
             menu.addSeparator()
         act_asr = None
         if self.chat_enabled:
-            act_chat = menu.addAction("说句话…")
+            act_chat = menu.addAction("AI 对话…")
+            act_chat.setToolTip("和这只桌宠说一句话（chat.enabled=true）")
             act_asr = menu.addAction("语音输入…")
             if not asr_ready(self._chat_cfg):
                 act_asr.setEnabled(False)
                 act_asr.setToolTip(
                     "需要 agent.json 的 voice.enabled=true 且填了 voice.asr")
         else:
-            act_chat = menu.addAction("说句话…（未启用）")
+            act_chat = menu.addAction("AI 对话…（未启用）")
             act_chat.setEnabled(False)
+            act_chat.setToolTip(
+                "在编辑器 AI 图标里填模型并勾选「对话」，或改 agent.json")
         act_cloud = menu.addAction("发送办公事件…")
         act_cloud.setToolTip("云办公默认关；四项就绪才投递，只发类别与文本")
+        act_inbox = menu.addAction("云办公收件箱…")
+        act_inbox.setToolTip(
+            "AUTH-01：手动拉取 / 白名单执行 / 回执；默认关，四项就绪才联网")
+        act_history = menu.addAction("聊天记录…")
+        act_history.setToolTip("查看这只桌宠的本地聊天记录（只读，可清空）")
         act_usage = menu.addAction("用量统计…（默认关）")
         act_usage.setToolTip("只显示类别与估算 token；不含正文 / URL / key / 图名")
         act_keys = menu.addAction("密钥来源…")
         act_keys.setToolTip("只检查环境变量 / 钥匙串 / 0600 文件，不显示 key 内容")
+        act_alias = menu.addAction("表情别名表…")
+        act_alias.setToolTip("AUTH-03：只读别名表与归一测试；不新增状态名")
         menu.addSeparator()
         act_pause = menu.addAction("继续动画" if self.paused else "暂停动画")
 
-        # 表情：随机开关 + 手动试一个（没有眼眶 mask 的素材整项禁用）
+        # 表情：随机开关 + 手动试一个；缺眼眶 mask 时给出启用提示而不是整项消失
         has_bank = self.asset.expr_bank() is not None
         sub_expr = menu.addMenu("表情")
-        sub_expr.setEnabled(has_bank)
         act_expr_rand = None
+        act_expr_help = None
         expr_try = {}
         if has_bank:
             act_expr_rand = sub_expr.addAction("随机表情（半眼 / 惊讶 / 单侧眨眼）")
@@ -1773,6 +2212,11 @@ class PetWindow(QWidget):
             for label, st in (("半眼", "half"), ("惊讶", "surprise"),
                               ("左眼眨一下", "wink_l"), ("右眼眨一下", "wink_r")):
                 expr_try[sub_expr.addAction(label)] = st
+        else:
+            hint = sub_expr.addAction("半眼 / 惊讶 / 单侧眨眼（需先标眼眶）")
+            hint.setEnabled(False)
+            hint.setToolTip("这些表情来自眼眶遮罩；只自动检测眼球位置不足以生成贴片")
+            act_expr_help = sub_expr.addAction("如何启用表情…")
         act_blink = None
         if self.raw_blink:
             act_blink = menu.addAction("关闭眨眼" if self.blink_enabled else "开启眨眼")
@@ -1794,13 +2238,7 @@ class PetWindow(QWidget):
         act_dir = menu.addAction("整体漂移方向…")
         act_dir.setToolTip("整只桌宠沿箭头方向往返平移；是「来回摆的轴」，不是往单侧飘")
         menu.addSeparator()
-        act_bigger = menu.addAction("放大  +8%")
-        act_smaller = menu.addAction("缩小  -8%")
-        act_reset = menu.addAction("恢复初始大小")
-        act_home = menu.addAction("复位到右下角")
-        menu.addSeparator()
         act_quit = menu.addAction("退出这只桌宠")
-        act_quit_all = menu.addAction("退出桌宠系统")
         menu.addSeparator()
         act_actions_cfg = menu.addAction("动作设置…")
         act = menu.exec(event.globalPos())
@@ -1813,14 +2251,28 @@ class PetWindow(QWidget):
             self.expr_enabled = act_expr_rand.isChecked()
             if not self.expr_enabled:
                 self.arbiter.request("interaction", "expr", "normal", 1)
+        elif act == act_expr_help:
+            QMessageBox.information(
+                self, "启用表情",
+                "半眼 / 惊讶 / 单侧眨眼来自眼眶遮罩，需要先标眼眶：\n\n"
+                "1. 打开素材编辑器（python3 desktop_pet/launch.py）\n"
+                "2. 选这张图，在「眼睛」面板沿眼眶点一圈\n"
+                "3. 保存后重新「生成素材并启动桌宠」\n\n"
+                "标完后这只桌宠的表情菜单就会自动出现。")
         elif act == act_actions_cfg:
             self._open_action_settings()
         elif act is not None and act == act_chat:
             self._chat_prompt()
+        elif act == act_history:
+            self._open_chat_history()
         elif act is not None and act == act_asr:
             self._asr_prompt()
         elif act is not None and act == act_cloud:
             self._open_cloud_event()
+        elif act is not None and act == act_inbox:
+            self._open_cloud_inbox()
+        elif act == act_alias:
+            self._open_expr_alias()
         elif act is not None and act == act_usage:
             self._open_usage_panel()
         elif act is not None and act == act_keys:
@@ -1844,27 +2296,8 @@ class PetWindow(QWidget):
             self._apply_motion_scale(motion_actions[act])
         elif act == act_dir:
             self._open_dir_pad(event.globalPos())
-        elif act == act_bigger:
-            self._scale_by(1.08)
-        elif act == act_smaller:
-            self._scale_by(0.92)
-        elif act == act_reset:
-            self._rebuild(self.initial_height, keep_anchor=True)
-        elif act == act_home:
-            self.vel = [0.0, 0.0]
-            self._place_bottom_right()
         elif act == act_quit:
             self.close()              # 只关这一只，其他桌宠继续留着
-        elif act == act_quit_all:
-            self._quit_all()
-
-    def _quit_all(self):
-        """退出桌宠系统：关掉所有桌宠窗口，再结束整个程序。"""
-        pack = self.pack
-        windows = list(pack.windows) if pack is not None else [self]
-        for w in windows:
-            w.close()
-        QApplication.quit()
 
 
 class PetPack:
@@ -1954,25 +2387,29 @@ class PetPack:
         return PetWindow._ground(g) - w.height()
 
     def tick(self):
-        self.windows = [w for w in self.windows if w.isVisible()]
-        if not self.windows:
+        # 只驱动可见窗口，但不要把隐藏的窗口从名单里删掉：
+        # 打开设置 / 模态窗时桌宠会被临时隐藏，关掉后还要恢复动画。
+        visible = [w for w in self.windows if w.isVisible()]
+        if not visible:
             self.timer.stop()
             return
-        for w in self.windows:
+        for w in visible:
             w.tick()
-        self.resolve()
+        self.resolve(visible)
 
-    def resolve(self):
-        if len(self.windows) < 2:
+    def resolve(self, windows=None):
+        wins = [w for w in (self.windows if windows is None else windows)
+                if w.isVisible()]
+        if len(wins) < 2:
             return
         # 原生 Wayland 下合成器不接受客户端定位窗口，碰撞推不动，直接跳过
-        if any(w._wayland for w in self.windows):
+        if any(w._wayland for w in wins):
             return
         for _ in range(2):          # 两轮，三只挤在一起时也能分开
             moved = False
-            for i in range(len(self.windows) - 1):
-                for j in range(i + 1, len(self.windows)):
-                    moved |= self._pair(self.windows[i], self.windows[j])
+            for i in range(len(wins) - 1):
+                for j in range(i + 1, len(wins)):
+                    moved |= self._pair(wins[i], wins[j])
             if not moved:
                 break
 

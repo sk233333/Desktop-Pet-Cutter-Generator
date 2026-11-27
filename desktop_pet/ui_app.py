@@ -30,8 +30,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from PyQt6.QtCore import (QEventLoop, QLineF, QPointF, QRectF, QSize, Qt, QThread,
-                          QTimer, pyqtSignal)
+from PyQt6.QtCore import (QEvent, QEventLoop, QLineF, QPointF, QRectF, QSize,
+                          Qt, QThread, QTimer, pyqtSignal)
 from PyQt6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
                          QTextCursor)
@@ -43,7 +43,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication,
                              QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit,
                              QProgressBar, QPushButton,
-                             QScrollArea,
+                             QScrollArea, QMenu,
                              QSizePolicy, QSlider, QSpinBox, QStackedWidget, QStyle,
                              QStyleOptionButton, QTableWidget, QTableWidgetItem,
                              QVBoxLayout, QWidget)
@@ -296,6 +296,17 @@ QPushButton#spaceDel { color: #e2645b; border: 2px solid #f8dad6; background: #f
 QPushButton#spaceDel:hover { background: #fdeeec; border-color: #eaada7; }
 QPushButton#spaceRename { color: #4a7fa5; border: 2px solid #d9e6f5; background: #f7fbff; padding: 3px 10px; border-radius: 12px; }
 QPushButton#spaceRename:hover { background: #eef7ff; border-color: #b9d6ef; }
+QPushButton#spaceChat {
+    color: #2f9c88; border: 2px solid #cbece5; background: #f4fdfa;
+    padding: 5px 12px; border-radius: 14px; font-weight: 700;
+}
+QPushButton#spaceChat:hover { background: #e6f9f4; border-color: #9adccd; }
+QPushButton#spaceChat:disabled { color: #a8b6bf; border-color: #e8eef4; background: #fafcfe; }
+QPushButton#spaceAI {
+    color: #3b8fd4; border: 2px solid #cfe6f8; background: rgba(255,255,255,235);
+    border-radius: 13px; font-weight: 800; font-size: 11px; padding: 0px;
+}
+QPushButton#spaceAI:hover { background: #eef8ff; border-color: #a9d4f2; }
 QPushButton#trashRestore { color: #2f9c88; border: 2px solid #cbece5; background: #f4fdfa; padding: 3px 12px; border-radius: 12px; }
 QPushButton#trashRestore:hover { background: #e6f9f4; border-color: #9adccd; }
 QPushButton#trashClear { color: #d9534a; border: 2px solid #f6d3cf; background: #fff7f6; padding: 5px 14px; border-radius: 16px; font-weight: 700; }
@@ -880,8 +891,640 @@ class GearButton(RoundIconButton):
         p.drawEllipse(c, r * 0.42, r * 0.42)
 
 
+class AIPanelDialog(QDialog):
+    """AI 图标入口：对话、模型接口、开关与工具集中在一个面板。
+
+    默认全关；只有用户勾选并填好模型接口后才会发起网络请求。
+    """
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.owner = owner
+        self._worker = None
+        self._history: list[dict] = []
+        self._pending_user = ""
+        self.setWindowTitle("AI 助手")
+        self.resize(640, 780)
+        self.setMinimumSize(520, 520)
+        self.setSizeGripEnabled(True)
+        self.setStyleSheet(PANEL_QSS)
+
+        shell = QVBoxLayout(self)
+        shell.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        root = QVBoxLayout(inner)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+        scroll.setWidget(inner)
+        shell.addWidget(scroll)
+
+        title = QLabel("AI 助手")
+        title.setStyleSheet("font-size: 20px; font-weight: 800; color: #3f4d5f;")
+        root.addWidget(title)
+        sub = QLabel("对话、模型接口、开关和工具都在这里；默认全关，"
+                     "不会自动联网。")
+        sub.setWordWrap(True)
+        sub.setStyleSheet("color: #7b8798;")
+        root.addWidget(sub)
+
+        root.addWidget(self._build_chat(), 1)
+        root.addWidget(self._build_switches())
+        root.addWidget(self._build_tools())
+        self._refresh_status()
+
+    # ---------------------------------------------------------------- 对话
+    def _build_chat(self) -> QGroupBox:
+        box = QGroupBox("对话")
+        lay = QVBoxLayout(box)
+        self.transcript = QPlainTextEdit()
+        self.transcript.setReadOnly(True)
+        self.transcript.setMinimumHeight(180)
+        self.transcript.setPlaceholderText(
+            "对话默认关。打开下面的「对话」开关并填好模型接口后，"
+            "就可以在这里和桌宠说话。")
+        lay.addWidget(self.transcript, 1)
+
+        row = QHBoxLayout()
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("和桌宠说一句话…")
+        self.input.returnPressed.connect(self._send)
+        self.send_btn = QPushButton("发送")
+        self.send_btn.setObjectName("primary")
+        self.send_btn.clicked.connect(self._send)
+        row.addWidget(self.input, 1)
+        row.addWidget(self.send_btn)
+        lay.addLayout(row)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("color: #7b8798;")
+        lay.addWidget(self.status)
+
+        try:
+            from .chat_contract import load_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config
+        cfg_chat = load_agent_config()
+        chat = (cfg_chat.get("chat") or {})
+        hint = QLabel("对话模型：地址 / 模型 ID / 环境变量名；key 可选存本地 0600，"
+                      "配置里只记路径。")
+        hint.setStyleSheet("color: #7b8798;")
+        lay.addWidget(hint)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        self.chat_base = QLineEdit(str(chat.get("base_url") or ""))
+        self.chat_base.setPlaceholderText("https://…/v1")
+        self.chat_model = QLineEdit(str(chat.get("model") or ""))
+        self.chat_model.setPlaceholderText("模型 ID")
+        self.chat_keyenv = QLineEdit(
+            str(chat.get("key_env") or "DESKTOP_PET_API_KEY"))
+        self.chat_keyenv.setPlaceholderText("DESKTOP_PET_API_KEY")
+        self.chat_provider = QLineEdit(str(cfg_chat.get("provider") or ""))
+        self.chat_provider.setPlaceholderText("profile（可空）")
+        self.chat_key = QLineEdit()
+        self.chat_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.chat_key.setPlaceholderText("可选：API Key（存本地 0600 密钥文件）")
+        self.chat_key.setToolTip(
+            "填了会写到 ~/.config/desktop_pet/keys/…（0600），配置只记路径；"
+            "留空则按环境变量 / 已绑定配置的密钥文件读取")
+        self._profile_name = ""
+        self._profile_key_file = ""
+        grid.addWidget(self.chat_base, 0, 0, 1, 2)
+        grid.addWidget(self.chat_model, 1, 0)
+        grid.addWidget(self.chat_keyenv, 1, 1)
+        grid.addWidget(self.chat_provider, 2, 0)
+        save_model = QPushButton("保存对话模型")
+        save_model.clicked.connect(self._save_chat_model)
+        grid.addWidget(save_model, 2, 1)
+        grid.addWidget(self.chat_key, 3, 0, 1, 2)
+        lay.addLayout(grid)
+
+        saved_row = QHBoxLayout()
+        saved_row.addWidget(QLabel("已保存配置"))
+        self.chat_saved = QComboBox()
+        self.chat_saved.setToolTip("选择后只填入下方字段；点「保存对话模型」才生效")
+        self.chat_saved.currentIndexChanged.connect(self._apply_saved_profile)
+        saved_row.addWidget(self.chat_saved, 1)
+        btn_profile_save = QPushButton("保存为配置…")
+        btn_profile_save.clicked.connect(self._save_as_profile)
+        saved_row.addWidget(btn_profile_save)
+        btn_profile_del = QPushButton("删除配置")
+        btn_profile_del.clicked.connect(self._delete_profile)
+        saved_row.addWidget(btn_profile_del)
+        lay.addLayout(saved_row)
+        self._build_advanced(lay, cfg_chat)
+        self._refresh_saved_profiles()
+        return box
+
+    def _build_advanced(self, lay, cfg: dict):
+        """重试 / 超时 / 本地 Agent 参数；不写 key。"""
+        chat = cfg.get("chat") or {}
+        agent = cfg.get("agent") or {}
+        box = QGroupBox("高级参数")
+        grid = QGridLayout(box)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.addWidget(QLabel("失败重试"), 0, 0)
+        self.sp_retry = QSpinBox()
+        self.sp_retry.setRange(0, 5)
+        self.sp_retry.setValue(int(chat.get("retry") or 0))
+        self.sp_retry.setToolTip("0 = 不重试；已吐字后不会重试")
+        grid.addWidget(self.sp_retry, 0, 1)
+        grid.addWidget(QLabel("请求超时"), 0, 2)
+        self.sp_timeout = QSpinBox()
+        self.sp_timeout.setRange(1000, 120000)
+        self.sp_timeout.setSingleStep(1000)
+        self.sp_timeout.setSuffix(" ms")
+        self.sp_timeout.setValue(int(chat.get("timeout_ms") or 8000))
+        grid.addWidget(self.sp_timeout, 0, 3)
+        grid.addWidget(QLabel("Agent 步数"), 1, 0)
+        self.sp_steps = QSpinBox()
+        self.sp_steps.setRange(1, 8)
+        self.sp_steps.setValue(int(agent.get("max_steps") or 4))
+        grid.addWidget(self.sp_steps, 1, 1)
+        grid.addWidget(QLabel("Agent 命令"), 2, 0)
+        self.ed_agent_cmd = QLineEdit(str(agent.get("command") or ""))
+        self.ed_agent_cmd.setPlaceholderText("可空；只在本机执行")
+        grid.addWidget(self.ed_agent_cmd, 2, 1, 1, 3)
+        btn = QPushButton("保存高级参数")
+        btn.clicked.connect(self._save_advanced)
+        grid.addWidget(btn, 3, 3)
+        lay.addWidget(box)
+
+    def _save_advanced(self):
+        try:
+            from .chat_contract import load_agent_config, save_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config, save_agent_config
+        cfg = load_agent_config()
+        chat = cfg.setdefault("chat", {})
+        chat["retry"] = int(self.sp_retry.value())
+        chat["timeout_ms"] = int(self.sp_timeout.value())
+        agent = cfg.setdefault("agent", {})
+        agent["max_steps"] = int(self.sp_steps.value())
+        cmd = self.ed_agent_cmd.text().strip()
+        if cmd:
+            agent["command"] = cmd
+        else:
+            agent.pop("command", None)
+        try:
+            save_agent_config(cfg)
+        except OSError as exc:
+            QMessageBox.warning(self, "高级参数", f"写入失败：{exc}")
+            return
+        self.status.setText("高级参数已保存。")
+
+    def _refresh_saved_profiles(self, select: str = ""):
+        try:
+            from .model_profiles import load_profiles
+        except ImportError:
+            from model_profiles import load_profiles
+        profiles = load_profiles()
+        self.chat_saved.blockSignals(True)
+        self.chat_saved.clear()
+        self.chat_saved.addItem("（未保存）", "")
+        for name in sorted(profiles):
+            self.chat_saved.addItem(name, name)
+        if select:
+            index = self.chat_saved.findData(select)
+            if index >= 0:
+                self.chat_saved.setCurrentIndex(index)
+        self.chat_saved.blockSignals(False)
+
+    def _apply_saved_profile(self, index: int):
+        name = self.chat_saved.itemData(index)
+        if not name:
+            self._profile_name = ""
+            self._profile_key_file = ""
+            self.chat_key.clear()
+            return
+        try:
+            from .model_profiles import load_key, load_profiles
+        except ImportError:
+            from model_profiles import load_key, load_profiles
+        entry = load_profiles().get(str(name))
+        if not entry:
+            return
+        self._profile_name = str(name)
+        self._profile_key_file = str(entry.get("key_file") or "")
+        self.chat_base.setText(str(entry.get("base_url") or ""))
+        self.chat_model.setText(str(entry.get("model") or ""))
+        self.chat_keyenv.setText(
+            str(entry.get("key_env") or "DESKTOP_PET_API_KEY"))
+        self.chat_provider.setText(str(entry.get("provider") or ""))
+        self.chat_key.setText(load_key(str(name)))
+        self._save_chat_model()
+        self.status.setText(f"已选用配置：{name}；对话将使用它。")
+
+    def _save_as_profile(self):
+        name, ok = QInputDialog.getText(self, "保存为配置", "配置名：")
+        name = str(name or "").strip()
+        if not ok or not name:
+            return
+        entry = {
+            "base_url": self.chat_base.text().strip(),
+            "model": self.chat_model.text().strip(),
+            "key_env": (self.chat_keyenv.text().strip()
+                        or "DESKTOP_PET_API_KEY"),
+            "provider": self.chat_provider.text().strip(),
+        }
+        try:
+            from .model_profiles import (load_key, save_key,
+                                         upsert_profile)
+        except ImportError:
+            from model_profiles import load_key, save_key, upsert_profile
+        key_text = self.chat_key.text().strip()
+        if not key_text and self._profile_name:
+            key_text = load_key(self._profile_name)
+        try:
+            key_file = save_key(name, key_text) if key_text else ""
+        except OSError as exc:
+            QMessageBox.warning(self, "保存为配置", f"密钥写入失败：{exc}")
+            return
+        if key_file:
+            entry["key_file"] = key_file
+        try:
+            upsert_profile(name, entry)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "保存为配置", f"保存失败：{exc}")
+            return
+        self._profile_name = name
+        self._profile_key_file = key_file
+        self._refresh_saved_profiles(name)
+        self.status.setText(f"配置「{name}」已保存；可在对话里直接选择。")
+
+    def _delete_profile(self):
+        name = str(self.chat_saved.currentData() or "")
+        if not name:
+            return
+        ans = QMessageBox.question(
+            self, "删除配置", f"删除已保存配置「{name}」？")
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            from .model_profiles import delete_profile
+        except ImportError:
+            from model_profiles import delete_profile
+        try:
+            delete_profile(name)
+        except OSError as exc:
+            QMessageBox.warning(self, "删除配置", f"删除失败：{exc}")
+            return
+        if name == self._profile_name:
+            self._profile_name = ""
+            self._profile_key_file = ""
+            self.chat_key.clear()
+        self._refresh_saved_profiles()
+        self.status.setText(f"配置「{name}」已删除。")
+
+    def _save_chat_model(self):
+        try:
+            from .chat_contract import load_agent_config, save_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config, save_agent_config
+        cfg = load_agent_config()
+        chat = cfg.setdefault("chat", {})
+        chat["base_url"] = self.chat_base.text().strip()
+        chat["model"] = self.chat_model.text().strip()
+        chat["key_env"] = (self.chat_keyenv.text().strip()
+                           or "DESKTOP_PET_API_KEY")
+        provider = self.chat_provider.text().strip()
+        if provider:
+            cfg["provider"] = provider
+        try:
+            from .model_profiles import save_key
+        except ImportError:
+            from model_profiles import save_key
+        key_text = self.chat_key.text().strip()
+        if key_text:
+            try:
+                self._profile_key_file = save_key(
+                    self._profile_name or "_global", key_text)
+            except OSError as exc:
+                QMessageBox.warning(self, "对话模型", f"密钥写入失败：{exc}")
+                return
+        if self._profile_key_file:
+            chat["key_file"] = self._profile_key_file
+        else:
+            chat.pop("key_file", None)
+        try:
+            save_agent_config(cfg)
+        except OSError as exc:
+            QMessageBox.warning(self, "对话模型", f"写入 agent.json 失败：{exc}")
+            return
+        self.status.setText("对话模型已保存；密钥按环境变量 → 本地密钥文件读取。")
+        self._refresh_status()
+
+    def _sku(self) -> str:
+        try:
+            target = self.owner._ai_motion_target()
+        except Exception:
+            target = None
+        return str(target[0]) if target else ""
+
+    def _allowed(self) -> dict:
+        try:
+            from .chat_contract import derive_allowed
+            from .expr_state import STATES
+        except ImportError:
+            from chat_contract import derive_allowed
+            from expr_state import STATES
+        return derive_allowed("", STATES, {}, None)
+
+    def _send(self):
+        text = self.input.text().strip()
+        if not text or self._worker is not None:
+            return
+        try:
+            from .chat_contract import chat_enabled, load_agent_config
+            from .chat_worker import ChatWorker
+        except ImportError:
+            from chat_contract import chat_enabled, load_agent_config
+            from chat_worker import ChatWorker
+        cfg = load_agent_config()
+        if not chat_enabled(cfg):
+            self._append("系统：对话默认关。请勾选下方「对话」，"
+                         "并在「模型接口」里填好地址、模型和 key。")
+            return
+
+        sku = self._sku()
+        persona = (cfg.get("skus") or {}).get(sku) or {}
+        if not persona:
+            persona = {"name": "桌宠",
+                       "persona": "你是一只陪用户做图的小桌宠，回答简短、友好。"}
+        chat = cfg.get("chat") or {}
+        try:
+            keep = max(0, int(chat.get("history") or 10)) * 2
+        except (TypeError, ValueError):
+            keep = 20
+        history = self._history[-keep:] if keep else []
+        messages = history + [{"role": "user", "content": text}]
+
+        self._append(f"你：{text}")
+        self.input.clear()
+        self._pending_user = text
+        self.send_btn.setEnabled(False)
+        self.status.setText("思考中…")
+
+        worker = ChatWorker(cfg, persona, self._allowed(), messages,
+                            parent=self, sku=sku)
+        worker.chunk.connect(self._on_chunk)
+        worker.done.connect(self._on_done)
+        worker.failed.connect(self._on_failed)
+        worker.finished.connect(self._on_finished)
+        self._worker = worker
+        worker.start()
+
+    def _append(self, text: str):
+        self.transcript.appendPlainText(text)
+        self.transcript.verticalScrollBar().setValue(
+            self.transcript.verticalScrollBar().maximum())
+
+    def _on_chunk(self, token: str):
+        if token:
+            self.status.setText("正在输入…")
+
+    def _on_done(self, reply: dict):
+        r = reply if isinstance(reply, dict) else {}
+        text = str(r.get("text") or "").strip()
+        if text:
+            self._append(f"桌宠：{text}")
+            self._history.extend([
+                {"role": "user", "content": self._pending_user},
+                {"role": "assistant", "content": text},
+            ])
+            self._history = self._history[-20:]
+        self._pending_user = ""
+        emotion = str(r.get("emotion") or "")
+        self.status.setText(f"就绪{(' · ' + emotion) if emotion else ''}")
+
+    def _on_failed(self, reason: str = ""):
+        why = f"（{reason}）" if reason else ""
+        self._append(f"系统：请求失败{why}。检查「模型接口」、key 环境变量和网络。")
+        self.status.setText("失败")
+
+    def _on_finished(self):
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self.send_btn.setEnabled(True)
+
+    # ---------------------------------------------------------------- 开关
+    @staticmethod
+    def _get(cfg: dict, path: tuple):
+        node = cfg
+        for key in path:
+            if not isinstance(node, dict):
+                return None
+            node = node.get(key)
+        return node
+
+    def _build_switches(self) -> QGroupBox:
+        try:
+            from .chat_contract import load_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config
+        cfg = load_agent_config()
+        box = QGroupBox("AI 开关")
+        grid = QGridLayout(box)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(8)
+        items = [
+            ("对话", ("chat", "enabled"),
+             "允许和桌宠对话；仍需模型接口填 base_url / model / key。"),
+            ("多模型路由", ("routing", "enabled"),
+             "按 chat / vision / reasoning 选不同模型；默认关。"),
+            ("用量记录", ("chat", "usage_log"),
+             "只累计类别与估算 token；不含正文、URL、key、图名。"),
+            ("系统钥匙串", ("chat", "keyring"),
+             "可选；环境变量仍优先，0600 文件仍是兜底。"),
+            ("本地 Agent 循环", ("agent", "enabled"),
+             "多步工具循环；默认关，失败回 idle。"),
+            ("多 Agent 配置期", ("multi_agent", "enabled"),
+             "配置期扇出出报告；不进运行时。"),
+            ("云办公", ("cloud", "enabled"),
+             "仍需 consent + https + key_env 四项才就绪。"),
+            ("语音", ("voice", "enabled"),
+             "TTS / ASR 外部命令；默认关。"),
+        ]
+        for index, (label, path, tip) in enumerate(items):
+            cb = QCheckBox(label)
+            cb.setToolTip(tip)
+            cb.setChecked(self._get(cfg, path) is True)
+            cb.toggled.connect(
+                lambda on, p=tuple(path): self._set_switch(p, bool(on)))
+            grid.addWidget(cb, index // 2, index % 2)
+        return box
+
+    def _set_switch(self, path: tuple, on: bool):
+        try:
+            from .chat_contract import load_agent_config, save_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config, save_agent_config
+        cfg = load_agent_config()
+        node = cfg
+        for key in path[:-1]:
+            if not isinstance(node.get(key), dict):
+                node[key] = {}
+            node = node[key]
+        node[path[-1]] = bool(on)
+        try:
+            save_agent_config(cfg)
+        except OSError as exc:
+            QMessageBox.warning(self, "AI 开关", f"写入 agent.json 失败：{exc}")
+        self._refresh_status()
+
+    def _refresh_status(self):
+        try:
+            from .chat_contract import chat_enabled, load_agent_config
+        except ImportError:
+            from chat_contract import chat_enabled, load_agent_config
+        cfg = load_agent_config()
+        chat = cfg.get("chat") or {}
+        model = str(chat.get("model") or "").strip()
+        state = "对话已开" if chat_enabled(cfg) else "对话默认关"
+        self.status.setText(f"{state} · 模型：{model or '未填'}")
+
+    # ---------------------------------------------------------------- 工具
+    def _build_tools(self) -> QGroupBox:
+        box = QGroupBox("AI 功能")
+        grid = QGridLayout(box)
+        specs = [
+            ("模型接口…", self._open_model),
+            ("AI 生成参数…", self._open_motion),
+            ("AI 标注报告…", self._open_annotate),
+            ("用量统计…", self._show_usage),
+            ("密钥来源…", self._show_keys),
+            ("聊天记录…", self._open_history),
+            ("多 Agent 扇出…", self._open_fanout),
+            ("多 Agent 讨论…", self._open_discuss),
+            ("办公桌开会…", self._open_meeting_room),
+            ("表情中间帧…", self._open_expr_frames),
+            ("开会评审…", self._show_meeting),
+            ("云办公状态…", self._show_cloud),
+        ]
+        for index, (label, slot) in enumerate(specs):
+            btn = QPushButton(label)
+            btn.clicked.connect(slot)
+            grid.addWidget(btn, index // 2, index % 2)
+        return box
+
+    def _open_model(self):
+        self.owner._open_ai_model()
+        self._refresh_status()
+
+    def _open_motion(self):
+        self.owner._open_ai_motion()
+
+    def _open_annotate(self):
+        self.owner._open_ai_annotate()
+
+    def _open_fanout(self):
+        self.owner._open_multi_agent()
+
+    def _open_discuss(self):
+        self.owner._open_multi_agent_discuss()
+
+    def _open_meeting_room(self):
+        self.owner._open_meeting_room()
+
+    def _open_expr_frames(self):
+        self.owner._open_expr_frames()
+
+    def _show_usage(self):
+        try:
+            from .usage_meter import ledger_enabled, ledger_lines
+        except ImportError:
+            from usage_meter import ledger_enabled, ledger_lines
+        lines = ledger_lines()
+        if not lines:
+            try:
+                from .chat_contract import load_agent_config
+            except ImportError:
+                from chat_contract import load_agent_config
+            if ledger_enabled(load_agent_config()):
+                msg = "暂无用量记录；发起一轮对话后再看。"
+            else:
+                msg = ("用量记录默认关。勾选上方「用量记录」后，"
+                       "每轮对话只按类别累计。")
+            QMessageBox.information(self, "用量统计", msg)
+            return
+        QMessageBox.information(
+            self, "用量统计",
+            "\n".join(lines) + "\n\n只按类别估算，不含正文 / URL / key / 图名。")
+
+    def _open_history(self):
+        self.owner._open_chat_history()
+
+    def _show_keys(self):
+        try:
+            from .chat_contract import load_agent_config
+            from .secrets_store import key_source_report
+        except ImportError:
+            from chat_contract import load_agent_config
+            from secrets_store import key_source_report
+        rep = key_source_report(load_agent_config())
+        names = {"env": "环境变量", "keyring": "系统钥匙串",
+                 "file": "0600 文件", "ai_motion": "AI 生成接口本地 key",
+                 "none": "未找到"}
+        QMessageBox.information(
+            self, "密钥来源",
+            f"环境变量 {rep['env_name']}："
+            f"{'已设置' if rep['env_set'] else '未设置'}\n"
+            f"系统钥匙串：{'已启用' if rep['keyring_enabled'] else '关闭'}"
+            f"（{'可用' if rep['keyring_available'] else '未安装'}）\n"
+            f"0600 文件：{'可用' if rep['key_file_ok'] else '未就绪'}\n"
+            f"AI 生成接口 key："
+            f"{'已保存' if rep.get('ai_motion_key') else '无'}\n"
+            f"当前来源：{names.get(rep['source'], '未找到')}\n\n"
+            "只显示来源，不显示 key 内容。")
+
+    def _show_meeting(self):
+        try:
+            from .meeting import load_meeting_config, meeting_ready
+        except ImportError:
+            from meeting import load_meeting_config, meeting_ready
+        try:
+            ready = meeting_ready(load_meeting_config())
+        except Exception:
+            ready = False
+        QMessageBox.information(
+            self, "开会评审",
+            f"当前：{'已就绪' if ready else '默认关 / 未就绪'}\n\n"
+            "入口在「AI 标注报告」的报告弹窗里；配置放在\n"
+            "~/.config/desktop_pet/meeting.json。\n"
+            "全同意也只标待人工确认，任一反对标冲突。")
+
+    def _show_cloud(self):
+        try:
+            from .chat_contract import load_agent_config
+            from .cloud_office import cloud_ready
+        except ImportError:
+            from chat_contract import load_agent_config
+            from cloud_office import cloud_ready
+        cfg = load_agent_config()
+        ready = cloud_ready(cfg.get("cloud") or {})
+        QMessageBox.information(
+            self, "云办公",
+            f"当前：{'已就绪' if ready else '默认关 / 未就绪'}\n\n"
+            "需要 cloud.enabled / consent / https base_url / key_env 四项；\n"
+            "只发类别与文本，不执行办公动作，不回传确认结果。")
+
+    def closeEvent(self, event):
+        worker = self._worker
+        if worker is not None:
+            worker.requestInterruption()
+            worker.wait(1500)
+            self._worker = None
+        super().closeEvent(event)
+
+
 class AIModelButton(RoundIconButton):
-    """AI：打开「模型接口」弹窗（地址 / 模型 ID / 密钥）。"""
+    """AI：打开「AI 助手」面板（对话 / 模型接口 / 开关 / 工具）。"""
 
     def __init__(self, parent=None):
         super().__init__(
@@ -999,6 +1642,29 @@ class _AIPingWorker(QThread):
         self.ok.emit("连接成功")
 
 
+class _AISearchProbeWorker(QThread):
+    """联网搜索开关：后台发一条 1-token 最小请求，确认接口是否接受搜索字段。"""
+
+    ok = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, config, sku: str, stem: str, parent=None):
+        super().__init__(parent)
+        self._config, self._sku, self._stem = config, sku, stem
+
+    def run(self):
+        try:
+            from .chat_provider import probe_search
+        except ImportError:
+            from chat_provider import probe_search
+        try:
+            ok, msg = probe_search(self._config, self._sku, self._stem)
+        except Exception as exc:                 # noqa: BLE001
+            self.failed.emit(f"测试异常：{exc}")
+            return
+        (self.ok if ok else self.failed).emit(msg)
+
+
 def _fmt_num(v) -> str:
     if v is None:
         return "—"
@@ -1016,6 +1682,9 @@ class _AIMotionDialog(QDialog):
         from ai_motion_contract import ANIM_RANGES
 
         self.setWindowTitle("AI 生成动作参数")
+        self.resize(720, 540)
+        self.setMinimumSize(600, 440)
+        self.setSizeGripEnabled(True)
         self.selected: list[str] = []
         lay = QVBoxLayout(self)
         tip = QLabel("AI 只给参数，不发明状态；默认全不选，勾选才会写入，"
@@ -1111,6 +1780,9 @@ class _AIModelDialog(QDialog):
         self._worker = None
 
         self.setWindowTitle("模型接口")
+        self.resize(560, 520)
+        self.setMinimumSize(500, 420)
+        self.setSizeGripEnabled(True)
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
 
@@ -1182,6 +1854,27 @@ class _AIModelDialog(QDialog):
         grid.addLayout(row, r, 1)
         lay.addLayout(grid)
 
+        prof_row = QHBoxLayout()
+        prof_row.addWidget(QLabel("已保存配置"))
+        self.cb_profiles = QComboBox()
+        self.cb_profiles.setToolTip("选择后填入地址 / 模型；密钥仍按环境变量或下方输入")
+        self.cb_profiles.currentIndexChanged.connect(self._apply_profile)
+        prof_row.addWidget(self.cb_profiles, 1)
+        btn_prof = QPushButton("保存为配置…")
+        btn_prof.clicked.connect(self._save_profile)
+        prof_row.addWidget(btn_prof)
+        btn_prof_del = QPushButton("删除配置")
+        btn_prof_del.setToolTip("删除已保存的地址 / 模型 / 环境变量名（不涉及已绑定的桌宠）")
+        btn_prof_del.clicked.connect(self._delete_profile)
+        prof_row.addWidget(btn_prof_del)
+        lay.addLayout(prof_row)
+        prof_tip = QLabel("配置只存地址 / 模型 / 环境变量名 / 密钥文件路径，不存 key；"
+                          "密钥写在本地 keys/（0600）。")
+        prof_tip.setWordWrap(True)
+        prof_tip.setStyleSheet("color:#8d99a8;font-size:11px;")
+        lay.addWidget(prof_tip)
+        self._refresh_profiles()
+
         key_env = cfg.key_env or "DESKTOP_PET_AI_MOTION_KEY"
         if os.environ.get(key_env, "").strip():
             env_hint = f"环境变量 {key_env} 已设置，将优先于这里填写的密钥"
@@ -1190,6 +1883,7 @@ class _AIModelDialog(QDialog):
         lb_env = QLabel(env_hint)
         lb_env.setWordWrap(True)
         lb_env.setStyleSheet("color:#8d99a8;font-size:11px;")
+        self.lb_env = lb_env
         lay.addWidget(lb_env)
 
         self.lb_status = QLabel("")
@@ -1211,6 +1905,120 @@ class _AIModelDialog(QDialog):
         lay.addLayout(btns)
         self.resize(560, 460)
 
+    def _refresh_profiles(self, select: str = ""):
+        try:
+            from .model_profiles import load_profiles
+        except ImportError:
+            from model_profiles import load_profiles
+        profiles = load_profiles()
+        self.cb_profiles.blockSignals(True)
+        self.cb_profiles.clear()
+        self.cb_profiles.addItem("（未保存）", "")
+        for name in sorted(profiles):
+            self.cb_profiles.addItem(name, name)
+        if select:
+            index = self.cb_profiles.findData(select)
+            if index >= 0:
+                self.cb_profiles.setCurrentIndex(index)
+        self.cb_profiles.blockSignals(False)
+
+    def _apply_profile(self, index: int):
+        name = self.cb_profiles.itemData(index)
+        if not name:
+            self._profile_key_env = self._base.key_env
+            self._show_key_env_hint()
+            return
+        try:
+            from .model_profiles import load_profiles
+        except ImportError:
+            from model_profiles import load_profiles
+        entry = load_profiles().get(str(name))
+        if not entry:
+            return
+        self.ed_url.setText(str(entry.get("base_url") or ""))
+        self.ed_model.setText(str(entry.get("model") or ""))
+        try:
+            from .model_profiles import load_key
+        except ImportError:
+            from model_profiles import load_key
+        self.ed_key.setText(load_key(name))
+        self._profile_key_file = str(entry.get("key_file") or "")
+        self._profile_key_env = str(entry.get("key_env") or self._base.key_env)
+        self._show_key_env_hint()
+        self.lb_status.setText(f"已载入配置：{name}")
+
+    def _show_key_env_hint(self):
+        """把当前配置实际使用的环境变量名同步到提示行。"""
+        label = getattr(self, "lb_env", None)
+        if label is None:
+            return
+        env = getattr(self, "_profile_key_env", self._base.key_env)
+        if os.environ.get(env, "").strip():
+            text = f"环境变量 {env} 已设置，将优先于这里填写的密钥"
+        else:
+            text = f"也可以不改这里，改用环境变量 {env}"
+        label.setText(text)
+
+    def _delete_profile(self):
+        name = str(self.cb_profiles.currentData() or "")
+        if not name:
+            self.lb_status.setText("先在下拉里选一个已保存配置。")
+            return
+        if QMessageBox.question(
+                self, "删除配置", f"删除已保存配置「{name}」？") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            from .model_profiles import delete_profile
+        except ImportError:
+            from model_profiles import delete_profile
+        try:
+            delete_profile(name)
+        except OSError as exc:
+            self.lb_status.setText(f"删除失败：{exc}")
+            return
+        self._profile_key_env = self._base.key_env
+        self._profile_key_file = ""
+        self.ed_key.clear()
+        self._refresh_profiles()
+        self._show_key_env_hint()
+        self.lb_status.setText(f"配置「{name}」已删除。")
+
+    def _save_profile(self):
+        name, ok = QInputDialog.getText(self, "保存为配置", "配置名：")
+        name = str(name or "").strip()
+        if not ok or not name:
+            return
+        entry = {
+            "base_url": self.ed_url.text().strip(),
+            "model": self.ed_model.text().strip(),
+            "key_env": getattr(self, "_profile_key_env", self._base.key_env),
+        }
+        try:
+            from .model_profiles import load_profiles, save_key, upsert_profile
+        except ImportError:
+            from model_profiles import load_profiles, save_key, upsert_profile
+        key_text = self.ed_key.text().strip()
+        key_file = ""
+        if key_text:
+            try:
+                key_file = save_key(name, key_text)
+            except OSError as exc:
+                self.lb_status.setText(f"密钥写入失败：{exc}")
+                return
+        else:
+            key_file = str((load_profiles().get(name) or {}).get("key_file") or "")
+        if key_file:
+            entry["key_file"] = key_file
+        try:
+            upsert_profile(name, entry)
+        except (OSError, ValueError) as exc:
+            self.lb_status.setText(f"保存配置失败：{exc}")
+            return
+        self._profile_key_file = key_file
+        self._refresh_profiles(name)
+        self.lb_status.setText(f"配置「{name}」已保存，可在对话面板直接选择。")
+
     def _toggle_key(self, shown: bool):
         self.ed_key.setEchoMode(QLineEdit.EchoMode.Normal if shown
                                 else QLineEdit.EchoMode.Password)
@@ -1222,6 +2030,7 @@ class _AIModelDialog(QDialog):
             base_url=self.ed_url.text().strip(),
             model=self.ed_model.text().strip(),
             api_key=self.ed_key.text().strip(),
+            key_env=getattr(self, "_profile_key_env", self._base.key_env),
             max_tokens=int(self.sp_max.value()))
 
     def _set_busy(self, busy: bool):
@@ -2939,6 +3748,60 @@ class ImageCanvas(QGraphicsView):
             cb(value)
 
 
+class PersonaDialog(QDialog):
+    """人设：改名字 + 改人设；人设按 SKU 存 agent.json，不改素材文件。"""
+
+    def __init__(self, parent, name: str, persona: str, sku: str = "",
+                 stem: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("人设")
+        self.resize(520, 430)
+        self.setMinimumSize(420, 340)
+        self.setSizeGripEnabled(True)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+
+        head = QLabel("人设")
+        f = QFont()
+        f.setPointSize(13)
+        f.setBold(True)
+        head.setFont(f)
+        lay.addWidget(head)
+        where = f"{sku}/{stem}" if (sku and stem) else (sku or stem)
+        sub = QLabel(
+            f"名字同步到桌宠空间和对话；人设只保存到这一只桌宠「{where}」，"
+            "同 SKU 的其它桌宠互不影响，只影响聊天，不改素材文件。")
+        sub.setWordWrap(True)
+        sub.setStyleSheet("color:#8d99a8;")
+        lay.addWidget(sub)
+
+        lay.addWidget(QLabel("名字"))
+        self.ed_name = QLineEdit(name)
+        self.ed_name.setPlaceholderText("留空则用素材名")
+        lay.addWidget(self.ed_name)
+
+        lay.addWidget(QLabel("人设（可选）"))
+        self.ed_persona = QPlainTextEdit()
+        self.ed_persona.setPlainText(persona)
+        self.ed_persona.setPlaceholderText(
+            "例如：话少、慢半拍、爱盯着人看；所有话都冒在气泡里。")
+        lay.addWidget(self.ed_persona, 1)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        btn_cancel = QPushButton("取消")
+        btn_cancel.clicked.connect(self.reject)
+        row.addWidget(btn_cancel)
+        btn_ok = QPushButton("保存")
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(self.accept)
+        row.addWidget(btn_ok)
+        lay.addLayout(row)
+
+    def values(self) -> tuple[str, str]:
+        return self.ed_name.text().strip(), self.ed_persona.toPlainText().strip()
+
+
 # ------------------------------------------------------------------
 # 主窗口
 # ------------------------------------------------------------------
@@ -2952,12 +3815,19 @@ class PetSpaceWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle("桌宠空间")
-        self.resize(1000, 720)
+        scr = QApplication.primaryScreen()
+        if scr:
+            g = scr.availableGeometry()
+            self.resize(min(1000, g.width() - 40), min(720, g.height() - 60))
+        else:
+            self.resize(1000, 720)
+        self.setMinimumSize(640, 480)
         self.setStyleSheet(SPACE_QSS)
         self._batch = False           # 批量删除模式
         self._selected: set[str] = set()
         self._pets_data: list[tuple[Path, dict, Path]] = []
         self._trash_win = None
+        self._search_worker = None    # 联网搜索探测线程，防止被 GC
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
@@ -2986,12 +3856,21 @@ class PetSpaceWindow(QWidget):
         head.addSpacing(10)
         head.addWidget(self.lbl_count)
         head.addStretch(1)
+        self.btn_ai_chat = QPushButton("AI 对话")
+        self.btn_ai_chat.setObjectName("spaceChat")
+        self.btn_ai_chat.setFixedHeight(34)
+        self.btn_ai_chat.setToolTip(
+            "打开 AI 助手：填模型接口、开关对话、直接聊天；默认关")
+        self.btn_ai_chat.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ai_chat.clicked.connect(self.owner._open_ai_panel)
+        head.addWidget(self.btn_ai_chat)
         head.addWidget(self.btn_batch)
         head.addWidget(self.btn_trash)
         head.addWidget(self.btn_refresh)
         root.addLayout(head)
 
-        tip = QLabel("点图片直接把桌宠召唤到桌面；「改名」只换个显示名、不动素材文件；"
+        tip = QLabel("点图片直接把桌宠召唤到桌面；点「和它说话」直接聊天；"
+                     "「人设」改名字和对话人设（按 SKU 保存，不动素材文件）；"
                      "「删除」会先移入回收箱，可随时恢复。")
         tip.setObjectName("spaceSub")
         root.addWidget(tip)
@@ -3034,6 +3913,8 @@ class PetSpaceWindow(QWidget):
             item = self._grid.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
         pets = self.owner._scan_saved_pets()
         self._pets_data = pets
@@ -3042,7 +3923,7 @@ class PetSpaceWindow(QWidget):
         self._update_sel_label()
         self.lbl_count.setText(f"已保存 {len(pets)} 只" if pets
                                else "还没有保存的桌宠")
-        cols = 3
+        cols = 3 if self.width() >= 980 else 2
         for i, (out_dir, it, png) in enumerate(pets):
             self._grid.addWidget(self._make_card(out_dir, it, png),
                                  i // cols, i % cols)
@@ -3052,6 +3933,9 @@ class PetSpaceWindow(QWidget):
                 "在主界面完成处理并点「生成素材并启动桌宠」，就会出现在这里。"),
                 0, 0, 1, cols)
         rows = (len(pets) + cols - 1) // cols
+        if pets and self._scroll.widget() is not None:
+            # 让滚动区按卡片最小高度撑开，避免 QGridLayout 把卡片压扁
+            self._scroll.widget().setMinimumHeight(rows * 350 + 10)
         for r in range(self._grid.rowCount()):
             self._grid.setRowStretch(r, 0)
         # 有卡片时把余量留到最后一行下方（卡片保持原高度）；
@@ -3064,7 +3948,8 @@ class PetSpaceWindow(QWidget):
         card = QFrame()
         card.setObjectName("spaceCard")
         card.setFixedWidth(286)
-        card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        card.setSizePolicy(QSizePolicy.Policy.Fixed,
+                           QSizePolicy.Policy.Preferred)
         cv = QVBoxLayout(card)
         cv.setContentsMargins(14, 14, 14, 12)
         cv.setSpacing(10)
@@ -3105,14 +3990,14 @@ class PetSpaceWindow(QWidget):
         edit_btn.setToolTip("把这只桌宠放回主界面继续改；保存时覆盖同一份素材")
         edit_btn.clicked.connect(
             lambda _=False, d=out_dir, it=item: self._edit_one(d, it))
-        rename_btn = QPushButton("改名")
+        rename_btn = QPushButton("人设")
         rename_btn.setObjectName("spaceRename")
         rename_btn.setFixedHeight(28)
         rename_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         rename_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        rename_btn.setToolTip("改一个显示名（只改名字，不动素材文件）")
+        rename_btn.setToolTip("改名字和人设（人设按 SKU 保存，不动素材文件）")
         rename_btn.clicked.connect(
-            lambda _=False, d=out_dir, it=item: self._rename_one(d, it))
+            lambda _=False, d=out_dir, it=item: self._persona_one(d, it))
         del_btn = QPushButton("删除")
         del_btn.setObjectName("spaceDel")
         del_btn.setFixedHeight(28)
@@ -3126,7 +4011,30 @@ class PetSpaceWindow(QWidget):
         row.addWidget(rename_btn)
         row.addWidget(del_btn)
         cv.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        # 右上角 AI 入口：接口 / 人设 / 聊天记录，浮在缩略图上
+        ai_btn = QPushButton("AI", card)
+        ai_btn.setObjectName("spaceAI")
+        ai_btn.setFixedSize(36, 26)
+        ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ai_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        ai_btn.setToolTip("选择已保存接口 / 模型、改人设、查看聊天记录")
+        ai_btn.move(286 - 14 - 36 - 6, 20)
+        ai_btn.setVisible(not self._batch)
+        ai_btn.clicked.connect(
+            lambda _=False, d=out_dir, it=item, b=ai_btn:
+            self._ai_menu(d, it, b))
+        ai_btn.raise_()
         cv.addLayout(row)
+        chat_btn = QPushButton("和它说话…")
+        chat_btn.setObjectName("spaceChat")
+        chat_btn.setFixedHeight(32)
+        chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        chat_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        chat_btn.setToolTip("和这只桌宠聊天；对话默认关，先在「AI 对话」里启用")
+        chat_btn.setEnabled(not self._batch)
+        chat_btn.clicked.connect(
+            lambda _=False, d=out_dir, it=item: self._chat_one(d, it))
+        cv.addWidget(chat_btn)
         return card
 
     def _toggle_batch(self, on: bool):
@@ -3172,20 +4080,230 @@ class PetSpaceWindow(QWidget):
         self.owner._delete_pet(out_dir, item, parent=self)
         self._refresh_trash()
 
-    def _rename_one(self, out_dir: Path, item: dict):
-        old = str(item.get("label") or item.get("stem") or "")
-        new, ok = QInputDialog.getText(
-            self, "重命名桌宠", "给它起个新名字：", QLineEdit.EchoMode.Normal, old)
-        new = new.strip()
-        if not ok or not new or new == old:
+    def _ai_menu(self, out_dir: Path, item: dict, anchor):
+        """卡片右上角人设菜单：接口 / 人设 / token 上限 / 聊天记录。"""
+        try:
+            from .chat_contract import (load_agent_config, pet_chat_override,
+                                        pet_max_tokens)
+            from .model_profiles import load_profiles
+        except ImportError:
+            from chat_contract import (load_agent_config, pet_chat_override,
+                                       pet_max_tokens)
+            from model_profiles import load_profiles
+        sku = out_dir.name
+        stem = str(item.get("stem") or "")
+        menu = QMenu(self)
+        sub = menu.addMenu("接口 / 模型")
+        profiles = load_profiles()
+        cfg = load_agent_config()
+        chat = cfg.get("chat") or {}
+        override = pet_chat_override(cfg, sku, stem)
+        cur_base = str(override.get("base_url") or chat.get("base_url") or "")
+        cur_model = str(override.get("model") or chat.get("model") or "")
+        if profiles:
+            for name in sorted(profiles):
+                entry = profiles[name]
+                cur = (str(entry.get("base_url") or "") == cur_base
+                       and str(entry.get("model") or "") == cur_model)
+                act = sub.addAction(("✓ " if cur else "") + name)
+                act.triggered.connect(
+                    lambda _=False, n=name, e=entry, s=sku, t=stem:
+                    self._pick_chat_profile(s, t, n, e))
+        else:
+            act = sub.addAction("（还没有保存的配置）")
+            act.setEnabled(False)
+        if override:
+            sub.addSeparator()
+            act = sub.addAction("跟随全局（清除这只桌宠的绑定）")
+            act.triggered.connect(
+                lambda _=False, s=sku, t=stem: self._clear_sku_profile(s, t))
+        act_sku = menu.addAction("人设…")
+        act_sku.setToolTip("改名字和对话人设，按 SKU 保存")
+        cur_tokens = pet_max_tokens(cfg, sku, stem)
+        act_tok = menu.addAction(f"限制 Token…（{cur_tokens}）")
+        act_tok.setToolTip("给这只桌宠设单次回复的 token 上限")
+        cur_search = bool(override.get("search", chat.get("search")))
+        act_search = menu.addAction(
+            ("✓ " if cur_search else "") + "联网搜索…")
+        act_search.setToolTip("测试当前接口是否支持服务端联网搜索；支持才开启")
+        act_hist = menu.addAction("聊天记录…")
+        act_hist.setToolTip("查看 / 删除这只桌宠的本地聊天记录")
+        act = menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        if act == act_sku:
+            self._persona_one(out_dir, item)
+        elif act == act_tok:
+            self._limit_tokens(sku, stem, cur_tokens)
+        elif act == act_search:
+            self._toggle_search(sku, stem, cur_search)
+        elif act == act_hist:
+            try:
+                from .chat_history_store import pet_key
+            except ImportError:
+                from chat_history_store import pet_key
+            self.owner._open_chat_history(pet_key(sku, stem))
+
+    def _limit_tokens(self, sku: str, stem: str, current: int):
+        """只改这只桌宠的单次回复 token 上限，不动接口与人设。"""
+        try:
+            from .chat_contract import write_pet_max_tokens
+            from .token_limit_ui import TokenLimitDialog
+        except ImportError:
+            from chat_contract import write_pet_max_tokens
+            from token_limit_ui import TokenLimitDialog
+        value, ok = TokenLimitDialog.ask(
+            self, "限制 Token", int(current),
+            "这只桌宠单次回复最多生成多少 token。\n"
+            "常用档位直接选；需要别的值选「自定义…」再填数字，"
+            "填多少写多少。越大越慢、越贵，实际以模型支持为准。")
+        if not ok:
             return
-        if self.owner._rename_pet(out_dir, item, new):
-            self.reload()
+        try:
+            write_pet_max_tokens(sku, stem, value)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "限制 Token", f"写入失败：{exc}")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} token 上限 = {value}")
+
+    def _toggle_search(self, sku: str, stem: str, current: bool):
+        """联网搜索：已开则直接关；未开先发 1-token 探测，成功才写入。"""
+        try:
+            from .chat_contract import load_agent_config, write_pet_search
+        except ImportError:
+            from chat_contract import load_agent_config, write_pet_search
+        if current:
+            try:
+                write_pet_search(sku, stem, False)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "联网搜索", f"写入失败：{exc}")
+                return
+            self.owner._log(f"[桌宠空间] {sku}/{stem} 联网搜索已关闭")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} 正在测试联网搜索…")
+        w = _AISearchProbeWorker(load_agent_config(), sku, stem, self)
+        self._search_worker = w
+        w.ok.connect(lambda msg, s=sku, t=stem: self._on_search_ok(s, t, msg))
+        w.failed.connect(self._on_search_failed)
+        w.finished.connect(self._clear_search_worker)
+        w.start()
+
+    def _clear_search_worker(self):
+        w, self._search_worker = self._search_worker, None
+        if w is not None:
+            w.deleteLater()
+
+    def closeEvent(self, event):
+        # 探测最长 5 秒；关窗时等它收尾，避免销毁运行中的 QThread
+        w = self._search_worker
+        if w is not None and w.isRunning():
+            w.wait(5500)
+        super().closeEvent(event)
+
+    def _on_search_ok(self, sku: str, stem: str, msg: str):
+        try:
+            from .chat_contract import write_pet_search
+        except ImportError:
+            from chat_contract import write_pet_search
+        try:
+            write_pet_search(sku, stem, True)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "联网搜索",
+                                f"接口测试通过，但写入失败：{exc}")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} 联网搜索已开启（{msg}）")
+        QMessageBox.information(
+            self, "联网搜索",
+            "当前接口支持联网搜索，已为这只桌宠开启。\n"
+            "测试只发了 1 个 token，拿到回应后已立即断开。")
+
+    def _on_search_failed(self, msg: str):
+        self.owner._log(f"[桌宠空间] 联网搜索测试失败：{msg}")
+        QMessageBox.warning(
+            self, "联网搜索",
+            "当前接口不支持联网搜索，保持关闭。\n\n"
+            f"{msg}\n\n"
+            "可以换用支持搜索的接口，或在 profiles 里声明 search 字段名。")
+
+    def _pick_chat_profile(self, sku: str, stem: str, name: str, entry: dict):
+        """选中已保存配置：只绑当前这只桌宠，人设和其它桌宠原样保留。"""
+        try:
+            from .chat_contract import apply_pet_chat_profile
+        except ImportError:
+            from chat_contract import apply_pet_chat_profile
+        try:
+            apply_pet_chat_profile(sku, stem, entry)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "接口 / 模型", f"写入失败：{exc}")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} 已绑定对话模型：{name}")
+        QMessageBox.information(
+            self, "接口 / 模型",
+            f"「{sku}/{stem}」已改用「{name}」。\n"
+            "只影响这一只桌宠，同 SKU 其它桌宠和人设不受影响。")
+
+    def _clear_sku_profile(self, sku: str, stem: str):
+        try:
+            from .chat_contract import clear_pet_chat_profile
+        except ImportError:
+            from chat_contract import clear_pet_chat_profile
+        try:
+            clear_pet_chat_profile(sku, stem)
+        except OSError as exc:
+            QMessageBox.warning(self, "接口 / 模型", f"写入失败：{exc}")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} 已回到全局接口")
+
+    def _persona_one(self, out_dir: Path, item: dict):
+        """「人设」：名字写回 manifest label，人设按这只桌宠写 agent.json。"""
+        stem = str(item.get("stem") or "")
+        sku = out_dir.name
+        old = str(item.get("label") or stem)
+        try:
+            from .chat_contract import (load_agent_config, resolve_persona,
+                                        write_pet_persona)
+        except ImportError:
+            from chat_contract import (load_agent_config, resolve_persona,
+                                       write_pet_persona)
+        entry = resolve_persona(load_agent_config(), sku, stem)
+        dlg = PersonaDialog(self, old, str(entry.get("persona") or ""),
+                            sku, stem)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new, persona = dlg.values()
+        if new != old and not self.owner._rename_pet(out_dir, item, new):
+            return
+        try:
+            write_pet_persona(sku, stem, new or stem, persona)
+        except OSError as exc:
+            self.owner._log(f"[错误] 写入 agent.json 失败：{exc}")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} 名字 / 人设已保存")
+        self.reload()
 
     def _edit_one(self, out_dir: Path, item: dict):
         """「修改」：把桌宠还原到主界面画布，改完点竖条保存就覆盖原素材。"""
         if self.owner._edit_pet(out_dir, item):
             self.hide()
+
+    def _chat_one(self, out_dir: Path, item: dict):
+        """「和它说话」：复用桌宠自己的对话链路，不另造一套。"""
+        src = out_dir / f"{item['stem']}.png"
+        pet = None
+        for old in getattr(self.owner, "_pets", []):
+            try:
+                if getattr(old.asset, "source", None) == src:
+                    pet = old
+                    break
+            except RuntimeError:
+                continue
+        if pet is None:
+            pet = self.owner._launch_pet(out_dir, item)
+        if not getattr(pet, "chat_enabled", False):
+            QMessageBox.information(
+                self, "AI 对话",
+                "对话默认关。\n\n先在窗口右上「AI 对话」里填好模型接口，"
+                "勾选「对话」，再回来和它说话。")
+            return
+        pet._chat_prompt()
 
     def _refresh_trash(self):
         win = self._trash_win
@@ -3222,7 +4340,13 @@ class PetTrashWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle("回收箱")
-        self.resize(1000, 720)
+        scr = QApplication.primaryScreen()
+        if scr:
+            g = scr.availableGeometry()
+            self.resize(min(1000, g.width() - 40), min(720, g.height() - 60))
+        else:
+            self.resize(1000, 720)
+        self.setMinimumSize(640, 480)
         self.setStyleSheet(SPACE_QSS)
 
         root = QVBoxLayout(self)
@@ -3275,12 +4399,14 @@ class PetTrashWindow(QWidget):
             item = self._grid.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
         rows_data = self.owner._scan_trash()
         self.lbl_count.setText(f"{len(rows_data)} 只待处理" if rows_data
                                else "回收箱是空的")
         self.btn_clear.setEnabled(bool(rows_data))
-        cols = 3
+        cols = 3 if self.width() >= 980 else 2
         for i, (tdir, meta, png) in enumerate(rows_data):
             self._grid.addWidget(self._make_card(tdir, meta, png),
                                  i // cols, i % cols)
@@ -3300,7 +4426,8 @@ class PetTrashWindow(QWidget):
         card = QFrame()
         card.setObjectName("spaceCard")
         card.setFixedWidth(286)
-        card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        card.setSizePolicy(QSizePolicy.Policy.Fixed,
+                           QSizePolicy.Policy.Preferred)
         cv = QVBoxLayout(card)
         cv.setContentsMargins(14, 14, 14, 12)
         cv.setSpacing(10)
@@ -3370,10 +4497,19 @@ class LaunchUI(QWidget):
                         min(880, g.height() - 60))
         else:
             self.resize(1280, 860)
+        self.setMinimumSize(860, 540)
         self._running = False
         self._image_path: str = ""
         self._out_dir: Path | None = None
         self._pets: list[PetWindow] = []
+        # 打开设置 / 开会等窗口时先把桌宠藏起来，否则它们置顶挡住界面
+        self._ui_lock_depth = 0
+        self._space_locked = False
+        self._pets_locked = False
+        self._pets_visible_before: list[PetWindow] = []
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
         # 多只桌宠共用一个 pack：一个定时器驱动全部，并两两做碰撞分离。
         # 之前这里是各开各的窗口，两只桌宠会直接互相穿透。
         self._pack: PetPack | None = None
@@ -3411,7 +4547,7 @@ class LaunchUI(QWidget):
         head.addWidget(self.step_label, 1)
         # 输出参数收进齿轮：主界面只留步骤和预览
         self.btn_ai_model = AIModelButton()
-        self.btn_ai_model.clicked.connect(self._open_ai_model)
+        self.btn_ai_model.clicked.connect(self._open_ai_panel)
         head.addWidget(self.btn_ai_model, 0, Qt.AlignmentFlag.AlignTop)
         self.btn_settings = GearButton()
         self.btn_settings.clicked.connect(lambda: self._open_settings())
@@ -3646,14 +4782,15 @@ class LaunchUI(QWidget):
         self.ck_blink_plan.stateChanged.connect(self._refresh_pet)
         bv.addWidget(self.ck_blink_plan)
 
-        self.tb_blink = QTableWidget(0, 4)
+        self.tb_blink = QTableWidget(0, 5)
         self.tb_blink.setHorizontalHeaderLabels(
-            ["眼睛", "当前档位", "时刻 (s)", "闭眼时长 (s)"])
+            ["眼睛", "当前档位", "时刻 (s)", "闭眼时长 (s)", "半眼"])
         _hdr_tips = (
             "眼睛编号：一行一只眼，1 = 左眼、2 = 右眼、3 = 第三只眼…",
             "这一只眼的档位，如 L1-1（自动 / L2 / L1 / L0）；还没标眼眶时是 -",
             "在循环周期内的触发时刻（秒）",
             "闭眼保持时长（秒）",
+            "勾选后这只眼只闭一半（半眼）；需要眼眶 mask，未标注的素材不生效",
         )
         for c, tip_text in enumerate(_hdr_tips):
             self.tb_blink.horizontalHeaderItem(c).setToolTip(tip_text)
@@ -3672,6 +4809,7 @@ class LaunchUI(QWidget):
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.tb_blink.setFixedHeight(100)
         self.tb_blink.itemChanged.connect(self._on_blink_cell_changed)
         self.tb_blink.itemSelectionChanged.connect(self._highlight_selection)
@@ -3886,7 +5024,7 @@ class LaunchUI(QWidget):
                 (self.btn_build, "save", "#2f9c88",
                  "保存素材并启动桌宠（PNG / WebP / manifest）"),
                 (self.btn_space, "house", "#c9854f",
-                 "桌宠空间：查看已生成的桌宠，召唤 / 改名 / 删除 / 回收箱")):
+                 "桌宠空间：查看已生成的桌宠，召唤 / 人设 / 删除 / 回收箱")):
             btn.setText("")
             btn.setObjectName("railBtn")
             btn.setIcon(_rail_icon(kind, color))
@@ -3920,11 +5058,22 @@ class LaunchUI(QWidget):
         dlg.setObjectName("settingsWin")
         dlg.setModal(False)
         dlg.setStyleSheet(PANEL_QSS + "\nQDialog#settingsWin{background:#fbfeff;}")
-        dlg.setFixedWidth(420)
+        dlg.setMinimumSize(500, 420)
+        dlg.resize(560, min(720, QApplication.primaryScreen().availableGeometry().height() - 80)
+                   if QApplication.primaryScreen() else 700)
+        dlg.setSizeGripEnabled(True)
 
-        v = QVBoxLayout(dlg)
+        outer = QVBoxLayout(dlg)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        v = QVBoxLayout(inner)
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(10)
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
 
         g_out = QGroupBox("输出")
         grid = QVBoxLayout(g_out)
@@ -4043,6 +5192,13 @@ class LaunchUI(QWidget):
             "只读打分：白边 / 阴影 / 软边 / 覆盖率；不自动重切、不覆盖结果")
         self.btn_quality.clicked.connect(self._open_cut_quality)
         ag.addWidget(self.btn_quality, 11, 0, 1, 2)
+        self.btn_text_guide = QPushButton("文本引导框选…")
+        self.btn_text_guide.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_text_guide.setToolTip(
+            "AUTH-02：用文本提示调用本地命令后端或本地 GroundingDINO 权重，"
+            "只返回只读框预览；不下载权重、不自动改切割框")
+        self.btn_text_guide.clicked.connect(self._open_text_guide)
+        ag.addWidget(self.btn_text_guide, 12, 0, 1, 2)
         v.addWidget(g_anim)
 
         tip = QLabel("改完直接关掉即可：动作参数立刻作用在画布上的桌宠，"
@@ -4071,6 +5227,11 @@ class LaunchUI(QWidget):
         if anim:
             self.sp_hair_speed.spin.setFocus(Qt.FocusReason.OtherFocusReason)
             self.sp_hair_speed.spin.selectAll()
+
+    def _open_ai_panel(self):
+        """AI 图标：对话、模型接口、开关与工具集中入口。"""
+        dlg = AIPanelDialog(self)
+        dlg.exec()
 
     def _open_ai_model(self):
         """齿轮旁的 AI：模型接口（地址 / 模型 ID / 密钥），保存到本地配置。"""
@@ -4156,6 +5317,37 @@ class LaunchUI(QWidget):
         out.sort(key=lambda t: t[2].stat().st_mtime, reverse=True)  # 新生成的排前面
         return out
 
+    def _history_skus(self) -> list[str]:
+        """已知 SKU：桌宠空间里的 + 本地已有聊天记录的。"""
+        try:
+            from .chat_history_store import list_skus
+        except ImportError:
+            from chat_history_store import list_skus
+        names = {d.name for d, _it, _png in self._scan_saved_pets()}
+        names.update(list_skus())
+        return sorted(names)
+
+    def _open_chat_history(self, sku: str = ""):
+        """打开「聊天记录」窗口；可指定先看哪个 SKU。"""
+        try:
+            from .chat_history_ui import ChatHistoryWindow
+        except ImportError:
+            from chat_history_ui import ChatHistoryWindow
+        win = getattr(self, "_history_win", None)
+        try:
+            if win is not None:
+                win.isVisible()
+        except RuntimeError:      # 窗口已销毁
+            win = None
+        if win is None:
+            win = ChatHistoryWindow(self, self._history_skus(), sku)
+            self._history_win = win
+        elif sku:
+            win.show_sku(sku)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
     def open_pet_space(self):
         """打开独立的「桌宠空间」窗口（缩略图更大，点图直接召唤）。"""
         win = getattr(self, "_space_win", None)
@@ -4167,8 +5359,64 @@ class LaunchUI(QWidget):
         if win is None:
             win = PetSpaceWindow(self)
             self._space_win = win
+        self._space_locked = True
+        self._sync_pet_visibility()
         win.reload()
         win.show()
+        win.raise_()
+        win.activateWindow()
+
+    def _pet_visible(self, win) -> bool:
+        try:
+            return bool(win.isVisible())
+        except RuntimeError:          # 窗口已销毁
+            return False
+
+    def _sync_pet_visibility(self):
+        """设置窗口 / 模态对话框打开时藏起桌宠，关闭后只恢复原本可见的。"""
+        want_hidden = self._ui_lock_depth > 0 or self._space_locked
+        if want_hidden and not self._pets_locked:
+            self._pets_locked = True
+            self._pets_visible_before = [
+                w for w in self._pets if self._pet_visible(w)]
+        for win in list(self._pets):
+            try:
+                if want_hidden:
+                    win.hide()
+                elif win in self._pets_visible_before:
+                    win.show()
+            except RuntimeError:
+                continue
+        if not want_hidden:
+            self._pets_locked = False
+            self._pets_visible_before = []
+            # 全部隐藏时 PetPack 的定时器会停；恢复可见后重新拉起来，
+            # 否则桌宠会「不会动」，表情差分也不再切换。
+            packs = {}
+            for win in self._pets:
+                pack = getattr(win, "pack", None)
+                if pack is not None:
+                    packs[id(pack)] = pack
+            for pack in packs.values():
+                try:
+                    pack.start()
+                except RuntimeError:
+                    continue
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype == QEvent.Type.WindowBlocked:
+            self._ui_lock_depth += 1
+            self._sync_pet_visibility()
+        elif etype == QEvent.Type.WindowUnblocked:
+            self._ui_lock_depth = max(0, self._ui_lock_depth - 1)
+            self._sync_pet_visibility()
+        elif etype in (QEvent.Type.Close, QEvent.Type.Hide) \
+                and obj is getattr(self, "_space_win", None) \
+                and self._space_locked:
+            self._space_locked = False
+            self._sync_pet_visibility()
+        return super().eventFilter(obj, event)
         win.raise_()
         win.activateWindow()
 
@@ -4225,7 +5473,7 @@ class LaunchUI(QWidget):
             self._log(f"[错误] 写入 manifest 失败：{exc}")
             return False
         item["label"] = hit.get("label")     # 同步内存里的那一份，卡片立即用新名
-        self._log(f"[桌宠空间] {stem} 改名为 {label}")
+        self._log(f"[桌宠空间] {stem} 名字改为 {label}")
         return True
 
     # ---------- 修改已有桌宠 ----------
@@ -4396,7 +5644,7 @@ class LaunchUI(QWidget):
 
         self._sync_blink_level_texts()
         # 一只眼一行：按「档位-眼号」把存下来的时刻 / 时长写回对应行
-        times: dict[int, tuple[float, float]] = {}
+        times: dict[int, tuple[float, float, bool]] = {}
         for it in plan.get("items") or []:
             try:
                 t = max(0.0, min(cycle - 0.01, float(it.get("t", 2.0))))
@@ -4414,7 +5662,7 @@ class LaunchUI(QWidget):
                 except (TypeError, ValueError):
                     eyes = []
             for eye in eyes:
-                times[eye] = (t, hold)
+                times[eye] = (t, hold, bool(it.get("half")))
         if not times:
             return
         self.tb_blink.blockSignals(True)
@@ -4431,6 +5679,11 @@ class LaunchUI(QWidget):
                     continue
                 cell.setText(f"{val:.2f}")
                 cell.setData(Qt.ItemDataRole.UserRole, float(val))
+            cell = self.tb_blink.item(r, 4)
+            if cell is not None:
+                cell.setCheckState(Qt.CheckState.Checked if hit[2]
+                                   else Qt.CheckState.Unchecked)
+                cell.setData(Qt.ItemDataRole.UserRole, bool(hit[2]))
         self.tb_blink.blockSignals(False)
 
     def _delete_pet(self, out_dir: Path, item: dict, parent=None):
@@ -4578,6 +5831,9 @@ class LaunchUI(QWidget):
         self._pack.start()                # 第一只：铺开；其余只确保定时器在跑
         win.raise_()                      # 置顶，保证立刻看得到
         self._pets.append(win)
+        if self._pets_locked:            # 设置窗口开着时先不露头
+            self._pets_visible_before.append(win)
+            win.hide()
         return win
 
     # ---------- 眼睛处理档位 ----------
@@ -4985,7 +6241,8 @@ class LaunchUI(QWidget):
 
     # ---------- 眨眼时间轴 ----------
     def _add_blink_row(self, t: float, hold: float, eye: int | None = None,
-                       level: str | None = None, text: str = ""):
+                       level: str | None = None, text: str = "",
+                       half: bool = False):
         """新增一行「一只眼」的时间轴；还没标眼眶时档位列显示「-」。"""
         self.tb_blink.blockSignals(True)
         r = self.tb_blink.rowCount()
@@ -5019,6 +6276,15 @@ class LaunchUI(QWidget):
             it.setData(Qt.ItemDataRole.UserRole, float(val))
             it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.tb_blink.setItem(r, col, it)
+
+        it = QTableWidgetItem("")
+        it.setFlags(Qt.ItemFlag.ItemIsUserCheckable
+                    | Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable)
+        it.setCheckState(Qt.CheckState.Checked if half else Qt.CheckState.Unchecked)
+        it.setData(Qt.ItemDataRole.UserRole, bool(half))
+        it.setToolTip("勾选后这只眼只闭一半；需要眼眶 mask")
+        self.tb_blink.setItem(r, 4, it)
         self.tb_blink.blockSignals(False)
 
     def _remove_blink_objects(self):
@@ -5084,6 +6350,11 @@ class LaunchUI(QWidget):
                 item.setText(text)
                 self.tb_blink.blockSignals(False)
             return
+        if col == 4:
+            item.setData(Qt.ItemDataRole.UserRole,
+                         item.checkState() == Qt.CheckState.Checked)
+            self._refresh_pet()
+            return
         try:
             val = float(item.text())
         except ValueError:
@@ -5115,6 +6386,9 @@ class LaunchUI(QWidget):
             items = [self.tb_blink.item(r, c) for c in (0, 1, 2, 3)]
             if any(it is None for it in items):
                 continue
+            half_item = self.tb_blink.item(r, 4)
+            half = bool(half_item is not None
+                        and half_item.checkState() == Qt.CheckState.Checked)
             eye = int(items[0].data(Qt.ItemDataRole.UserRole))
             parsed = self._parse_eye_levels(items[1].text())
             if parsed is None:
@@ -5129,6 +6403,7 @@ class LaunchUI(QWidget):
                 "level": lv,
                 "t": float(items[2].data(Qt.ItemDataRole.UserRole)),
                 "hold": float(items[3].data(Qt.ItemDataRole.UserRole)),
+                "half": half,
                 "count": 1,
             })
         rows.sort(key=lambda it: (it["t"], it["eye"]))
@@ -5436,6 +6711,44 @@ class LaunchUI(QWidget):
         self._annotate_worker.finished.connect(
             lambda: self.btn_ai_annotate.setEnabled(True))
         self._annotate_worker.start()
+
+    def _open_multi_agent(self):
+        """多 Agent 扇出：只读报告 + 冲突，不写盘。"""
+        try:
+            from .multi_agent_ui import MultiAgentDialog
+        except ImportError:
+            from multi_agent_ui import MultiAgentDialog
+        MultiAgentDialog(self).exec()
+
+    def _open_multi_agent_discuss(self):
+        """AUTH-04：运行时多轮互讨论；只读文本，不写盘。"""
+        try:
+            from .multi_agent_ui import MultiAgentDiscussDialog
+        except ImportError:
+            from multi_agent_ui import MultiAgentDiscussDialog
+        MultiAgentDiscussDialog(self).exec()
+
+    def _open_meeting_room(self):
+        """办公桌开会：左边桌宠围桌，右边提问。"""
+        try:
+            from .meeting_room_ui import MeetingRoomDialog
+        except ImportError:
+            from meeting_room_ui import MeetingRoomDialog
+        MeetingRoomDialog(self).exec()
+
+    def _open_expr_frames(self):
+        """表情中间帧：对当前画布素材生成过渡帧并写 manifest。"""
+        target = self._ai_motion_target()
+        if target is None:
+            QMessageBox.information(
+                self, "表情中间帧",
+                "请先在画布上载入一只已保存的桌宠，再生成中间帧。")
+            return
+        try:
+            from .expr_frames_ui import ExprFramesDialog
+        except ImportError:
+            from expr_frames_ui import ExprFramesDialog
+        ExprFramesDialog(self, target).exec()
 
     def _show_annotate_report(self, report, width, height):
         from ai_annotate import format_report
@@ -5867,6 +7180,19 @@ class LaunchUI(QWidget):
                   + ("；" + "；".join(got["notes"]) if got["notes"] else ""))
         QMessageBox.information(self, "切割质检（只读）", "\n".join(lines))
 
+    def _open_text_guide(self):
+        """AUTH-02：文本引导框选；只读预览，不自动改切割框。"""
+        try:
+            from .auth_ui import TextGuideDialog
+        except ImportError:
+            from auth_ui import TextGuideDialog
+        try:
+            from .chat_contract import load_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config
+        TextGuideDialog(self, cfg=load_agent_config(),
+                        image_path=self._image_path or "").exec()
+
     def _require(self, value):
         if value is None:
             raise Cancelled()
@@ -6235,16 +7561,19 @@ class LaunchUI(QWidget):
             self.tb_blink.blockSignals(False)
             return
 
-        old: dict[int, tuple[float, float]] = {}
+        old: dict[int, tuple[float, float, bool]] = {}
         for r in range(self.tb_blink.rowCount()):
             it0 = self.tb_blink.item(r, 0)
             it2 = self.tb_blink.item(r, 2)
             it3 = self.tb_blink.item(r, 3)
             if it0 is None or it2 is None or it3 is None:
                 continue
+            it4 = self.tb_blink.item(r, 4)
             old[int(it0.data(Qt.ItemDataRole.UserRole))] = (
                 float(it2.data(Qt.ItemDataRole.UserRole)),
-                float(it3.data(Qt.ItemDataRole.UserRole)))
+                float(it3.data(Qt.ItemDataRole.UserRole)),
+                bool(it4 is not None
+                     and it4.checkState() == Qt.CheckState.Checked))
 
         self.tb_blink.blockSignals(True)
         self.tb_blink.setRowCount(0)
@@ -6252,12 +7581,14 @@ class LaunchUI(QWidget):
         cycle = max(1.0, float(self.sp_blink_cycle.value()))
         for eye, lv in enumerate(levels, 1):
             if eye in old:
-                t, hold = old[eye]
+                t, hold, half = old[eye]
             else:
                 # 新眼睛：默认 2.0s 起步，多只依次错开一点，避免所有眼同时眨
                 t = min(max(0.2, cycle - 0.5), 2.0 + 0.8 * (eye - 1))
                 hold = 0.2
-            self._add_blink_row(round(t, 2), hold, eye=eye, level=lv)
+                half = False
+            self._add_blink_row(round(t, 2), hold, eye=eye, level=lv,
+                                half=half)
 
     def _hair_flow(self):
         st = self._cut

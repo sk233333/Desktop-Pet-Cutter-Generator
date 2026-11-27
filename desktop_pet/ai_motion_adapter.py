@@ -102,7 +102,8 @@ def _draw_brows(canvas: np.ndarray, eyes: list[dict], width: int,
 def _render_expression(item: dict, state: str, params: dict) -> np.ndarray:
     """用 smile_geometry 的同一套几何画覆盖层（RGBA uint8）。
 
-    基态绑定只影响几何取景：joy/shy 允许嘴角弧、sleepy/angry/sad 不画弧；
+    基态绑定只影响几何取景：默认不画嘴角弧（避免张嘴素材出现双嘴），
+    仅显式 ``draw_mouth=true`` 且无 ``mouth_dir`` 时 joy/shy 补弧；
     angry/sad 额外补一道眉毛，保证参数全 0 时覆盖层也不为空。
     """
     eyes = smile_geometry._pick_eyes(item)
@@ -110,8 +111,12 @@ def _render_expression(item: dict, state: str, params: dict) -> np.ndarray:
     height = int(item.get("height") or 0)
     if not eyes or width <= 0 or height <= 0:
         raise AIGenError("素材缺少眼睛标注或尺寸，无法生成表情覆盖层")
-    # 素材已有 mouth_dir 时与 smile 同规则：不再画第二张嘴
-    with_arc = state in ("joy", "shy") and not bool(item.get("mouth_dir"))
+    # 默认只叠加眼睑 / 腮红 / 眉毛，不画嘴角弧：素材本身可能已经是张嘴，
+    # 再画一条弧会变成“双嘴 + 白牙”的异常表情。只有显式 draw_mouth=true
+    # 且没有 mouth_dir 时才允许补弧。
+    with_arc = (item.get("draw_mouth") is True
+                and state in ("joy", "shy")
+                and not bool(item.get("mouth_dir")))
     canvas = np.zeros((height, width, 4), np.uint8)
     smile_geometry._draw(canvas, eyes, width, height,
                          smile_geometry.DEFAULT_PRESET, with_arc=with_arc,

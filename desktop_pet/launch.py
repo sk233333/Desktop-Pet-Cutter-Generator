@@ -846,17 +846,20 @@ def save_cut_source(rgb, mask, box, source_dir, stem):
 
 
 def update_manifest(out_dir: Path, sku: str, item: dict) -> Path:
+    """写入 v2 manifest（旧 v1 自动升级），并保留其它素材条目。"""
+    from manifest_io import read_manifest, v1_item_to_v2
     path = out_dir / "manifest.json"
     items = []
     if path.exists():
         try:
-            items = json.loads(path.read_text(encoding="utf-8")).get("items", [])
-        except json.JSONDecodeError:
+            items = read_manifest(path).get("items", [])
+        except (OSError, ValueError):
             items = []
-    items = [it for it in items if it.get("stem") != item["stem"]]
-    items.append(item)
+    new_item = v1_item_to_v2(dict(item))
+    items = [it for it in items if it.get("stem") != new_item["stem"]]
+    items.append(new_item)
     items.sort(key=lambda it: it.get("stem", ""))
-    path.write_text(json.dumps({"schema": "pet-asset/1", "sku": sku,
+    path.write_text(json.dumps({"schema_version": 2, "sku": sku,
                                 "generated_at": datetime.now().isoformat(timespec="seconds"),
                                 "items": items}, ensure_ascii=False, indent=2),
                     encoding="utf-8")
@@ -1094,7 +1097,7 @@ def main():
 
     item = build_one(src_png, src_mask, source_dir / f"{stem}.json", out_dir,
                      args.size, edge_px=4, margin=8,
-                     use_matting=True, preview=True)
+                     use_matting=True, preview=not args.no_preview)
     manifest = update_manifest(out_dir, sku, item)
     total = len(json.loads(manifest.read_text(encoding="utf-8"))["items"])
     print(f"    ✓ {out_dir / (stem + '.png')}")

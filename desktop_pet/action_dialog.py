@@ -26,6 +26,8 @@ class ActionDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("桌宠动作设置")
         self.resize(720, 440)
+        self.setMinimumSize(560, 360)
+        self.setSizeGripEnabled(True)
         cfg = dict(cfg or {})
         reg = dict(cfg.get("registry") or {})
         if not reg:                      # 第一次用：先给两个可用的例子
@@ -164,6 +166,16 @@ class ActionDialog(QDialog):
 
     # ---------------- 保存 ----------------
     def _save(self):
+        existing = {}
+        try:
+            existing = json.loads(user_config_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing = {}
+        if not isinstance(existing, dict):
+            existing = {}
+        raw_reg = existing.get("registry")
+        kept = {aid: spec for aid, spec in (raw_reg or {}).items()
+                if isinstance(spec, dict) and spec.get("kind") != "app"}
         registry, binding = {}, ""
         used = set()
         for r in range(self.table.rowCount()):
@@ -193,12 +205,13 @@ class ActionDialog(QDialog):
             if self.table.cellWidget(r, 2).isChecked():
                 binding = aid
 
-        cfg = {
-            "enabled": self.cb_enabled.isChecked(),
-            "require_confirm": True,
-            "bindings": {"double_tap": binding},
-            "registry": registry,
-        }
+        bindings = dict(existing.get("bindings") or {})
+        bindings["double_tap"] = binding
+        cfg = dict(existing)
+        cfg["enabled"] = self.cb_enabled.isChecked()
+        cfg.setdefault("require_confirm", True)
+        cfg["bindings"] = bindings
+        cfg["registry"] = {**kept, **registry}
         p = user_config_path()
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
