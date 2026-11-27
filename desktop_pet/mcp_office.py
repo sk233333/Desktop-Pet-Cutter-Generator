@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """MCP / 办公事件桥的适配层：只翻译协议，不持有第二份状态。
 
-- 工具白名单只有只读 + 候选 + 通知；不暴露 commit / 写盘 / exec；
+- 工具白名单只有只读 + 候选 + 通知 + 显式开启后的询问；不暴露 commit /
+  写盘 / exec；`ask_pet` 默认关闭，需 `agent.json` 的 `mcp.allow_ask=true`
+  且 `chat.enabled=true`；
 - `propose_candidate` 只回正规化后的候选（`persisted: False`），默认零勾选；
 - `notify_bubble` 只调用注入的 `notify` 回调（桌宠侧把它接到
   `arbiter.request("interaction", ...)`），本模块不碰 Qt / arbiter / 磁盘；
@@ -23,8 +25,9 @@ except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
 PROTOCOL = "desktop-pet-mcp/1"
 MAX_TEXT = 200
 MAX_BUBBLE = 30
+MAX_QUESTION = 2000
 TOOL_NAMES = ("get_health", "get_allowed", "get_manifest_item",
-              "propose_candidate", "notify_bubble")
+              "propose_candidate", "notify_bubble", "ask_pet")
 
 
 def normalize_notify(args, allowed) -> dict | None:
@@ -51,7 +54,7 @@ class OfficeHost:
     """桌宠侧的最小 host；所有落点由注入的 `notify` 决定。"""
 
     def __init__(self, *, allowed=None, sku: str = "", manifest_path=None,
-                 stem: str = "", notify=None, health=None):
+                 stem: str = "", notify=None, health=None, ask=None):
         self.allowed = allowed if isinstance(allowed, dict) else {
             "emotion": ["normal"], "action": []}
         self.sku = str(sku or "")
@@ -59,24 +62,48 @@ class OfficeHost:
         self.stem = str(stem or "")
         self._notify = notify
         self._health = dict(health or {})
+        self._ask = ask
 
     def tool_specs(self) -> list[dict]:
+        """MCP 标准工具表：每个工具带 ``inputSchema``（JSON Schema）。"""
+        def obj(props=None, required=None):
+            out = {"type": "object", "properties": props or {}}
+            if required:
+                out["required"] = list(required)
+            return out
+
         return [
             {"name": "get_health", "description": "桌宠开关与协议状态（只读）",
-             "input": {}},
+             "inputSchema": obj()},
             {"name": "get_allowed", "description": "当前表情/动作词表（只读）",
-             "input": {}},
+             "inputSchema": obj()},
             {"name": "get_manifest_item",
              "description": "单个素材条目的白名单字段（只读）",
-             "input": {"stem": "可选，默认当前素材"}},
+             "inputSchema": obj({"stem": {"type": "string",
+                                         "description": "可选，默认当前素材"}})},
             {"name": "propose_candidate",
              "description": "递一个候选（不落盘，等人工确认）",
-             "input": {"text": "候选文本", "emotion": "可选",
-                       "action": "可选", "mood_hint": "可选"}},
+             "inputSchema": obj({
+                 "text": {"type": "string", "description": "候选文本"},
+                 "emotion": {"type": "string", "description": "可选"},
+                 "action": {"type": "string", "description": "可选"},
+                 "mood_hint": {"type": "string", "description": "可选"},
+             })},
             {"name": "notify_bubble",
              "description": "气泡播报 + 可选表情（只走 arbiter）",
-             "input": {"text": "必填", "emotion": "可选",
-                       "mood_hint": "可选"}},
+             "inputSchema": obj({
+                 "text": {"type": "string", "description": "必填"},
+                 "emotion": {"type": "string", "description": "可选"},
+                 "mood_hint": {"type": "string", "description": "可选"},
+             }, required=["text"])},
+            {"name": "ask_pet",
+             "description": ("向桌宠提问并等待回答；需 agent.json 里 "
+                             "mcp.allow_ask=true 且 chat.enabled=true"),
+             "inputSchema": obj({
+                 "question": {"type": "string", "description": "必填"},
+                 "timeout_ms": {"type": "integer",
+                                "description": "可选，默认 60000，最大 120000"},
+             }, required=["question"])},
         ]
 
     def get_health(self) -> dict:
@@ -143,3 +170,21 @@ class OfficeHost:
             except Exception:
                 ok = False
         return {"delivered": ok}
+
+    def ask_pet(self, question=None, timeout_ms=None) -> dict:
+        """同步询问；开关与网络由注入的 `ask` 回调把关。"""
+        if not isinstance(question, str) or not question.strip():
+            return {"ok": False, "error": "question 必填"}
+        if self._ask is None:
+            return {"ok": False,
+                    "error": "ask_pet 未开启（mcp.allow_ask != true）"}
+        try:
+            timeout = int(timeout_ms or 60000)
+        except (TypeError, ValueError):
+            timeout = 60000
+        timeout = max(1000, min(120000, timeout))
+        try:
+            out = self._ask(question.strip()[:MAX_QUESTION], timeout)
+        except Exception as exc:
+            return {"ok": False, "error": f"询问失败：{exc}"}
+        return dict(out) if isinstance(out, dict) else {"ok": False}

@@ -22,6 +22,8 @@ DEFAULT_TIMEOUT_MS = 8000
 _URL_RE = re.compile(r"https?://[^\s]+")
 _PATH_RE = re.compile(r"(?:~|/home)/[^\s]*")
 _KEY_RE = re.compile(r"sk-[A-Za-z0-9_\-]+")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)")
 
 
 @dataclass(frozen=True)
@@ -83,12 +85,14 @@ def cloud_ready(cfg) -> bool:
 
 
 def redact(text) -> str:
-    """去掉 URL、用户目录路径与 ``sk-`` 形式的 key。"""
+    """去掉 URL、用户目录路径、``sk-`` key、邮箱与手机号。"""
     if not isinstance(text, str):
         return ""
     out = _URL_RE.sub("[redacted]", text)
+    out = _EMAIL_RE.sub("[redacted]", out)
     out = _PATH_RE.sub("[redacted]", out)
     out = _KEY_RE.sub("[redacted]", out)
+    out = _PHONE_RE.sub("[redacted]", out)
     return out
 
 

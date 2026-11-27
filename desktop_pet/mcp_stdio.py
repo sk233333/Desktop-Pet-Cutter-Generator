@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""本地 stdio 窄协议：一行 JSON 进、一行 JSON 出（Qt-free、零新依赖）。
+"""本地 stdio 服务：MCP（JSON-RPC 2.0，一行一条）+ 桌宠窄协议。
 
-只实现 MCP 里与桌宠同构的三类消息，方向无关：
+既支持 Trae 等标准 MCP 客户端的握手，也保留原有内部窄消息：
 
-- `{"id":1,"method":"tools/list"}` → 白名单工具表；
-- `{"id":2,"method":"tools/call","params":{"name":...,"arguments":{}}}`；
-- `{"method":"notify","params":{"text":...,"emotion":...}}`（无 id 不回包）。
+- MCP：`initialize` / `notifications/initialized` / `ping` /
+  `tools/list` / `tools/call`；
+- 窄协议：`{"id":1,"method":"tools/list"}`、`tools/call`、`notify`。
 
 安全边界：默认不启动（只有桌宠显式带 `--mcp-stdio` 才跑）；没有 socket、
 不监听端口；超长行 / 畸形 JSON / 未知工具 / 未知方法一律错误回包，
@@ -23,6 +23,9 @@ except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
     from mcp_office import TOOL_NAMES
 
 MAX_LINE = 64 * 1024
+# 新客户端会带自己的版本号；不支持时回落到这个稳定版本
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_INFO = {"name": "desktop-pet", "version": "0.3.9"}
 _PARSE_ERROR = -32700
 _INVALID_REQUEST = -32600
 _METHOD_NOT_FOUND = -32601
@@ -38,7 +41,19 @@ class ProtocolError(Exception):
 
 
 def _error(mid, code: int, message: str) -> dict:
-    return {"id": mid, "error": {"code": code, "message": message}}
+    return {"jsonrpc": "2.0", "id": mid,
+            "error": {"code": code, "message": message}}
+
+
+def _ok(mid, result) -> dict:
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def _content(raw) -> dict:
+    """工具返回值 → MCP `content` 数组；正文统一用 JSON 文本。"""
+    return {"content": [{"type": "text",
+                         "text": json.dumps(raw, ensure_ascii=False)}],
+            "isError": False}
 
 
 def _call_tool(name: str, args, host) -> dict:
@@ -58,6 +73,8 @@ def _call_tool(name: str, args, host) -> dict:
     if name == "notify_bubble":
         return host.notify_bubble(args.get("text"), args.get("emotion"),
                                   args.get("mood_hint"))
+    if name == "ask_pet":
+        return host.ask_pet(args.get("question"), args.get("timeout_ms"))
     raise ProtocolError(_METHOD_NOT_FOUND, f"未知工具：{name}")
 
 
@@ -75,12 +92,24 @@ def dispatch(msg, host) -> dict:
     if not isinstance(params, dict):
         raise ProtocolError(_INVALID_PARAMS, "params 必须是对象")
 
+    # MCP 生命周期：客户端先 initialize，再发 initialized 通知
+    if method == "initialize":
+        want = params.get("protocolVersion")
+        version = want if isinstance(want, str) and want else PROTOCOL_VERSION
+        return _ok(mid, {"protocolVersion": version,
+                         "capabilities": {"tools": {}},
+                         "serverInfo": SERVER_INFO})
+    if method == "ping":
+        return _ok(mid, {})
+    if method.startswith("notifications/"):
+        return _ok(mid, {})              # 通知：handle_line 会丢弃回包
+
     if method == "tools/list":
-        return {"id": mid, "result": {"tools": host.tool_specs()}}
-    if method == "notify":
+        return _ok(mid, {"tools": host.tool_specs()})
+    if method == "notify":               # 内部窄协议：只播报、不回显文本
         result = host.notify_bubble(params.get("text"), params.get("emotion"),
                                     params.get("mood_hint"))
-        return {"id": mid, "result": result}
+        return _ok(mid, result)
     if method == "tools/call":
         name = params.get("name")
         if not isinstance(name, str) or name not in TOOL_NAMES:
@@ -88,7 +117,7 @@ def dispatch(msg, host) -> dict:
         args = params.get("arguments")
         if args is None:                       # JSON-RPC 允许省略 arguments
             args = {}
-        return {"id": mid, "result": _call_tool(name, args, host)}
+        return _ok(mid, _content(_call_tool(name, args, host)))
     raise ProtocolError(_METHOD_NOT_FOUND, f"未知方法：{method}")
 
 

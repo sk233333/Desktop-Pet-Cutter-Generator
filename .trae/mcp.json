@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "desktop-pet": {
+      "command": "python3",
+      "args": [
+        "/home/wxx/my_project/Desktop-Pet-Cutter-Generator/desktop_pet/pet_window.py",
+        "--mcp-stdio",
+        "--sku",
+        "custom",
+        "--stem",
+        "demo_pet_anime3_pet"
+      ]
+    }
+  }
+}
