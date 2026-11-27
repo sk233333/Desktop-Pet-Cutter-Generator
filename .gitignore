@@ -32,3 +32,6 @@ desktop_pet/agent.json
 desktop_pet/ai_generate.json
 desktop_pet/ai_motion.json
 desktop_pet/.ai_cache/
+
+# 文档演示图：只作本地展示，不入库
+docs/images/
