@@ -414,6 +414,25 @@ def test_new_overlay_keys_generate_without_new_states(tmp_path):
                            "wink_r", "smile"}
 
 
+def test_expr_overlay_skips_mouth_arc_by_default():
+    """默认不画嘴角弧：素材本身可能是张嘴，叠加弧会变成双嘴。
+
+    眼睑 / 腮红照画；只有显式 ``draw_mouth=true`` 才补弧。
+    """
+    from ai_motion_adapter import _render_expression
+
+    params = {"lid_drop": 0.3, "lid_sag": 0.05, "arc_ratio": 0.85,
+              "blush_alpha": 90.0}
+    item = _item()
+    canvas = _render_expression(item, "joy", params)
+    alpha = canvas[..., 3]
+    assert (alpha[:58] > 0).any(), "眼睑 / 腮红应保留"
+    assert not (alpha[58:] > 0).any(), "默认不应在嘴部区域画弧"
+
+    canvas = _render_expression(dict(item, draw_mouth=True), "joy", params)
+    assert (canvas[58:, :, 3] > 0).any(), "draw_mouth=true 时才允许补弧"
+
+
 def test_commit_selected_writes_and_validates(tmp_path):
     d = _sku(tmp_path / "demo")
     base_before = (d / "pet.png").read_bytes()
@@ -524,7 +543,10 @@ def test_overlay_keys_do_not_rebuild_alias():
     assert '"half": ("sleepy", "sad")' in src
     assert '"surprise": ("angry",)' in src
     assert "apply(self._render_rgba, overlay_key)" not in src
-    assert "apply(self._render_rgba, state)" in src
+    # 覆盖层键先降级成真实基态（render_state），再交给 ExprBank
+    assert "expr_bank().apply(self._render_rgba," in src
+    assert "render_state)" in src
+    assert "render_state = fallback_state(" in src
 
 
 def test_ai_cut_source_path_is_shared_and_commit_free(tmp_path):
