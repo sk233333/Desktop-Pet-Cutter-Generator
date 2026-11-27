@@ -40,19 +40,32 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from manifest_io import read_manifest, v1_item_to_v2
+
 DEFAULT_CANON = Path(__file__).resolve().parent / "source"
 DEFAULT_OUT = Path(__file__).resolve().parent / "assets"
 
 
-def load_mask(path: Path, shape) -> np.ndarray:
-    """读掩膜；没有掩膜文件时退回“非白像素”估计。"""
+def load_mask(path: Path, shape, src_bgr=None) -> np.ndarray:
+    """读掩膜；没有掩膜文件或尺寸不符时退回“非白像素”估计。
+
+    ``src_bgr`` 传入当前原图可避免再按文件名猜原图；猜不到时给出清晰
+    错误，而不是让 OpenCV 在空图上抛断言。
+    """
     if path.exists():
         m = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         if m is not None and m.shape[:2] == shape[:2]:
             return m > 127
     print(f"  [warn] 缺少或尺寸不符的 mask：{path.name}，用非白像素估计")
-    bgr = cv2.imread(str(path.with_name(path.name.replace("_mask", ""))))
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    bgr = src_bgr
+    if bgr is None:
+        bgr = cv2.imread(str(path.with_name(path.name.replace("_mask", ""))))
+    if bgr is None:
+        raise RuntimeError(f"掩膜缺失或尺寸不符，且找不到原图：{path}")
+    gray = bgr if bgr.ndim == 2 else cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    if gray.shape[:2] != tuple(shape[:2]):
+        gray = cv2.resize(gray, (shape[1], shape[0]),
+                          interpolation=cv2.INTER_AREA)
     return gray < 245
 
 
@@ -511,7 +524,7 @@ def build_one(img_path: Path, mask_path: Path, meta_path: Path, out_dir: Path,
     if bgr is None:
         raise RuntimeError(f"读不到图：{img_path}")
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32)
-    mask = keep_main_parts(load_mask(mask_path, bgr.shape), 0.002)
+    mask = keep_main_parts(load_mask(mask_path, bgr.shape, bgr), 0.002)
     if not mask.any():
         raise RuntimeError(f"空掩膜：{mask_path}")
 
@@ -659,19 +672,19 @@ def main():
     # 单张重跑时保留已有条目，避免一次 --stem 把整包 manifest 覆盖掉
     if args.stem and manifest_path.exists():
         try:
-            old_items = json.loads(manifest_path.read_text(encoding="utf-8")).get("items", [])
-        except json.JSONDecodeError:
+            old_items = read_manifest(manifest_path).get("items", [])
+        except (OSError, ValueError):
             old_items = []
     kept = [it for it in old_items if it.get("stem") not in stems]
 
-    manifest = {"schema": "pet-asset/1", "sku": args.sku,
+    manifest = {"schema_version": 2, "sku": args.sku,
                 "generated_at": datetime.now().isoformat(timespec="seconds"), "items": []}
     for i, stem in enumerate(stems, 1):
         try:
             item = build_one(canon / f"{stem}.png", canon / f"{stem}_mask.png",
                              canon / f"{stem}.json", out_dir, args.size, args.edge_px,
                              args.margin, not args.no_matting, args.preview)
-            manifest["items"].append(item)
+            manifest["items"].append(v1_item_to_v2(item))
             print(f"[{i}/{len(stems)}] {stem}  {item['width']}×{item['height']}  "
                   f"alpha={item['alpha_mode']}  coverage={item['coverage']}")
         except Exception as exc:
