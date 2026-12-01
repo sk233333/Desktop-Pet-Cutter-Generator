@@ -22,7 +22,7 @@
 |---|---|
 | 分支状态 | 已提交并推送，`origin/main = a838e88`（功能提交 `5a79e7c`，文档回执 `a838e88`） |
 | 测试 | `796 passed`（离屏，含 PyQt6 GUI 用例，GUI 60 条） |
-| Qt-free 验证 | 干净 venv `/tmp/petvenv2`（Python 3.10.12，CI 五包，无 PyQt6）在 `MPLBACKEND=Agg` 下 `768 passed / 7 skipped / 2 failed`；2 failed 为既有 `test_v032_meeting:776/826`，**C-1 全绿口径本期未闭合**。`PYTHONPATH` 空 PyQt6 包的模拟为 768 / 5 / 2 + 2 collection errors，非验收口径 |
+| Qt-free（真干净 venv 实测） | `/tmp/petvenv2`（Python 3.10.12，CI 五包，无 PyQt6；`import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下 `768 passed / 7 skipped / 2 failed`；2 failed 为既有 `test_v032_meeting:776/826`，**C-1 未闭合的原因是实有失败项，不是证据形态**。`PYTHONPATH` 空 PyQt6 包的模拟为 768 / 5 / 2 + 2 collection errors，仅解释 skip 记账差异，非验收口径 |
 | GUI 用例 | 60 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` + `tests/test_v050_gui.py` |
 | 保护文件 | 7 项零 diff（`anim.py`、`arbiter.py`、`manifest_io.py`、`manifest.schema.json`、`effect_table.json`、`expr_state.py`、`.github/workflows/`） |
 | 新增 Python 依赖 | 0 |
@@ -299,13 +299,12 @@ git diff --name-only ea591d4 -- \
 # 不能证明“相对基线 ea591d4 没改”。
 ```
 
-本地工作树回执（本次文档订正未重跑）：
+当前回执（v0.5.0，详见 [V0_5_STATUS.md](V0_5_STATUS.md)）：
 
-- 系统环境：`705 passed`。
-- 干净 venv：`686 passed, 1 skipped`；`import PyQt6` 返回 `ModuleNotFoundError`。
-- R0 发布回执与本地结果分开记录，见 [HANDOFF_NEW_CHAT.md §五](HANDOFF_NEW_CHAT.md#五测试与校验)。
-- 差值 19：全部来自 `tests/test_pet_window_mouth.py`（19 条，需 PyQt6）；另有 1 条 `test_chat_a1.py` 参数化用例的 ID 在两版 pytest 下命名不同（`raw4` vs 展开后的长 ID），不是新增或减少。
-- 保护文件：`git diff --name-only ea591d4 -- <7 项>` 输出为空。
+- 离屏全量：`796 passed`（GUI 60）。
+- 真干净 venv `/tmp/petvenv2`：`768 passed / 7 skipped / 2 failed`；`import PyQt6` 返回 `ModuleNotFoundError`。
+- 差值 19 的构成：21 个用例（`test_pet_window_mouth` 19 + `test_v050_gui` 2）被两个模块级 skip 折成 2 个节点，净少 19；**不是**「全部来自 `test_pet_window_mouth` 的 19 个节点」。
+- 保护 7 项：`git diff --name-only v0.4.0..HEAD -- <7 项>` 输出为空；`arbiter.py` 单独 diff 也为空。
 
 测试分层：
 

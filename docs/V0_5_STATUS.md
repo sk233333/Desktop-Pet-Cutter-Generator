@@ -1,9 +1,9 @@
 # v0.5.0 项目状态
 
 > 生成日期：2026-12-01
-> 口径：以已提交、已打标签、已推送的代码与测试为准，不描述愿望。
+> 口径：以 main 分支最新 docs 提交（`git log -1`）为准，不以 `v0.5.0` tag 为准。
 > 版本号：`v0.5.0`（不是 v5.0）。
-> 本文件随下一批 docs 订正；功能基线仍为 `a838e88`，本批零代码、零新 tag。
+> 版本轴：`v0.5.0` tag 指向 `a838e88`，**不含本文件**；本文件订正于其后的 docs 提交（前一批 `fa62633`，本批见 `git log -1`）。按 tag clone 拿到的是订正前快照。功能基线仍为 `a838e88`，零代码、零新 tag。
 
 ## 1. 一句话
 
@@ -22,7 +22,7 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 | 远端 tag 总数 | 10（实测 `git ls-remote --tags origin`） |
 | 归属 | 10 = 旧 8 条 + `v0.4.0` + `v0.5.0`；两条均已推送 |
 
-> `HANDOFF_V0_4.md` 曾记 v0.4.0「打标签、未推送」；实测远端已有 `v0.4.0`，该条已被后续推送覆盖，以本节为准。
+> 定稿：`v0.4.0` tag 已随批推送，不存在「本地 10 / 远端 9」；实测本地 10、远端 10，与 `HANDOFF_V0_4.md` §9「已提交、已打标签并推送」一致。
 
 ## 3. 三个新开关（默认关、彼此独立）
 
@@ -56,6 +56,8 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 ### 4.2 七个 skip 是谁
 
+`pytest -rs` 共 6 个 skip 条目、合计 7 个节点；`test_v032_meeting.py:535` 一个条目含 2 个节点，所以「条目数」与「节点数」差 1。
+
 | 位置 | 数量 | 原因 |
 |---|---|---|
 | `tests/test_pet_window_mouth.py:17` | 1（模块级，覆盖该文件 19 用例） | 干净 venv 无 PyQt6，按 D 档整文件 skip |
@@ -64,8 +66,9 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 | `tests/test_v032_meeting.py:535` | 2 | 同上 |
 | `tests/test_v032_meeting.py:559` | 1 | 同上 |
 | `tests/test_v032_meeting.py:583` | 1 | 同上 |
+| **合计** | **7** | 2 个模块级节点 + 5 个普通 skip 节点 |
 
-与 v0.3.3「skip 恒 1」的差异来源：本版新增 `test_v050_gui.py`（1 个模块级 skip），且 `test_v032_meeting` 的 4 处 `importorskip` 节点一直存在，只是此前未逐条登记。
+与 v0.3.3「skip 恒 1」的差异来源：本版新增 `test_v050_gui.py`（1 个模块级 skip），且 `test_v032_meeting` 的 4 处 `importorskip`（`:535` 含 2 个节点，共 5 个节点）一直存在，只是此前未逐条登记。
 
 ### 4.3 两项 failed 的处置（P0-1 选 A：留痕）
 
@@ -78,11 +81,11 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 - 本批按 **A 方案**处置：不改代码、不补守卫、不重跑、不重打已推送的 annotated tag。
 - 代价如实登记：**五项 Go ③ 本期未通过；C-1「真干净 venv 全绿」口径本期未闭合**，不能包装成全绿。
 
-### 4.4 「Qt-free 环境」定义与边界
+### 4.4 「Qt-free 环境」的定性
 
-- 定义：`/tmp/petvenv2`（Python 3.10.12），只装 CI 五包 `numpy / opencv-python-headless / pillow / matplotlib / pytest`，无 PyQt6。
-- 它验证的是「无 Qt 依赖的纯逻辑节点仍可收集、可跑」；**不等同于五项 Go 全绿**，也不得单独冒充 C-1 验收证据。
-- 另有一种 `PYTHONPATH` 注入空 `PyQt6` 包的模拟：结果为 `768 passed / 5 skipped / 2 failed / 2 collection errors`。它与干净 venv 的通过 / 失败一致，但 skip 记账不同，**不作为验收口径**。
+- 上表第二行是**真干净 venv 实测**，不是模拟：`/tmp/petvenv2`（Python 3.10.12），只装 CI 五包 `numpy / opencv-python-headless / pillow / matplotlib / pytest`，无 PyQt6。两条证据已补齐：`import PyQt6` → `ModuleNotFoundError`，`MPLBACKEND=Agg pytest -q` → `768 passed / 7 skipped / 2 failed`。
+- 因此 **C-1 未闭合的原因不是证据形态，而是实有 2 项 failed**（`test_v032_meeting.py:776/826`）。结论不变，依据已换。
+- 另有一种更弱的 `PYTHONPATH` 注入空 `PyQt6` 包的模拟：`768 passed / 5 skipped / 2 failed / 2 collection errors`。它只用于解释 skip 记账差异，**不作为验收证据**；不得用它替代上面的真 venv 回执。
 
 ### 4.5 干净 venv 回执
 
@@ -118,6 +121,8 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 # 输出空
 ```
 
+回执：两条 `git diff --name-only` 均无输出；`desktop_pet/arbiter.py` 单独 diff 也无输出（零 diff）。
+
 ## 5. 新增模块与字段校验口径
 
 | 模块 | 职责 |
@@ -150,7 +155,7 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 | UI | 记忆治理窗口新增只读「关系」页；娱乐席位右键「对 TA 的态度（只读）」「调解 +1 心」；人设编辑新增两个 tab |
 | 导出 | 历史 Markdown 导出新增「关系附录」；不导出 episodes 原文 |
 
-`[tone]` 的生成归属：由代码按 `hearts` 查**封闭六档表**（`relation_store.py:226`）得出，纯值驱动、不由模型生成、不含心数自评；与 `[relation]` 同属 `source: code`，模型只读。
+`[tone]` 的生成归属：由代码按 `hearts` 查**封闭六档表**（`relation_store.py:226`）得出，纯值驱动、不由模型生成、不含心数自评；与 `[relation]` 同属 `source: code`，模型只读。六档是封闭枚举，模型无法用「请演得像 2 心」之类的话术绕过或改写心数。
 
 ### 6.1 关系事件规则
 

@@ -2,6 +2,8 @@
 
 > 本文件随 **v0.5.0** 一起提交。精确提交点以 `git describe --tags --always`
 > 与 `git log -1` 为准；功能提交为 `5a79e7c`，标签打在其后的文档回执提交上。
+> 版本轴：`v0.5.0` tag 指向 `a838e88`，不含其后的 docs 订正；状态真源以 main
+> 最新 docs 提交为准（前一批 `fa62633`，本批见 `git log -1`），不以 tag 为准。
 
 ## 1. 一句话
 
@@ -74,9 +76,10 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest -q
   不连真实 API / TTS / 网络。
 - 干净 venv `/tmp/petvenv2`（Python 3.10.12，只装 CI 五包，无 PyQt6；
   `import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下：
-  **768 passed / 7 skipped / 2 failed**。7 skipped 中 2 个是模块级
-  （`test_pet_window_mouth.py:17`、`test_v050_gui.py:14`），4 处来自
-  `test_v032_meeting`（`:469`、`:535`、`:559`、`:583`）。2 failed 是既有
+  **768 passed / 7 skipped / 2 failed**（6 个 skip 条目、7 个节点；`:535` 一条含
+  2 个节点）。7 skipped 中 2 个是模块级（`test_pet_window_mouth.py:17`、
+  `test_v050_gui.py:14`），5 个来自 `test_v032_meeting` 的 4 处 `importorskip`
+  （`:469` 1、`:535` 2、`:559` 1、`:583` 1）。2 failed 是既有
   `test_v032_meeting.py:776/826` 在用例内直接 `from PyQt6.QtCore import
   QCoreApplication`，非本版引入；按 P0-1 选 A 留痕，**C-1 真干净 venv
   全绿口径本期未闭合**。

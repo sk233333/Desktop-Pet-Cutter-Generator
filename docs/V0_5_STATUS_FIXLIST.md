@@ -1,5 +1,10 @@
 # V0_5_STATUS.md 整改清单
 
+> **已归档（2026-12-01）**：本清单是整改输入，不是当前状态真源。其中
+> 「差值 19 全部来自 `test_pet_window_mouth.py`」「`on_turn` 三个计数」两处
+> 表述已被 `V0_5_STATUS.md` 按源码与实测订正；以 `V0_5_STATUS.md` 及
+> main 最新 docs 提交为准。
+
 > 对象：`V0_5_STATUS.md`（v0.5.0 状态真源，`origin/main = a838e88`）。
 > 性质：**文档订正清单，零代码、不是开工令、不是返工单**。
 > 门禁：以下全部并进**下一批 docs**、独立 docs commit；不单开 push、不碰保护 7 项、

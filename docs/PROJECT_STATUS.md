@@ -8,7 +8,7 @@ branch_state: committed_tagged_pushed
 review_state: released_v0_5_0
 baseline:
   scope: release_v0_5_0
-  scope_note: "v0.5.0 功能提交 5a79e7c；文档回执提交紧随其后并打 annotated 标签 v0.5.0；origin/main 以 git log -1 为准。"
+  scope_note: "v0.5.0 功能提交 5a79e7c；文档回执提交 a838e88 并打 annotated 标签 v0.5.0。状态真源以 main 最新 docs 提交为准（前一批 fa62633，本批见 git log -1），不以 v0.5.0 tag 为准；按 tag clone 得到订正前快照。"
   origin_main: a838e88
   head: a838e88
   head_note: "v0.5.0 文档回执提交；查看当前提交用 git log -1，查看版本用 git describe --tags。"
@@ -30,7 +30,8 @@ tests:
   verified_at: 2026-12-01
   passed: 796            # v0.5.0 全量（离屏，含 GUI 用例）
   gui_passed: 60         # test_pet_window_mouth.py + test_v032_meeting.py + test_v050_gui.py
-  qtfree_sim: "干净 venv /tmp/petvenv2（Python 3.10.12，CI 五包，无 PyQt6）：MPLBACKEND=Agg 下 768 passed / 7 skipped / 2 failed；2 failed 为既有 test_v032_meeting:776/826，C-1 全绿口径未闭合。PYTHONPATH 空 PyQt6 包的模拟为 768/5/2 + 2 collection errors，非验收口径"
+  qtfree_env: "真干净 venv /tmp/petvenv2（Python 3.10.12，CI 五包，无 PyQt6；import PyQt6 → ModuleNotFoundError）：MPLBACKEND=Agg 下 768 passed / 7 skipped / 2 failed（6 个 skip 条目、7 个节点）。C-1 未闭合的原因是实有 2 项 failed（test_v032_meeting:776/826），不是证据形态。"
+  fake_pyqt_sim: "PYTHONPATH 空 PyQt6 包：768 passed / 5 skipped / 2 failed / 2 collection errors；仅解释 skip 记账差异，不作为验收证据"
   skipped_modules: 2     # 干净 venv 下两个模块级 skip：test_pet_window_mouth / test_v050_gui
   delta_note: "v0.5.0 全量 796；新增 18 项纯逻辑 + 2 项 GUI 测试；保护 7 项零 diff"
   release_receipt: "5a79e7c: 796 passed（离屏）；GUI 60 passed；干净 venv 768/7/2，C-1 未闭合"
@@ -77,10 +78,11 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - 功能提交：`5a79e7c feat(v0.5.0): 增加性格形式层、记忆写回管道与双向关系矩阵`；
   标签：`v0.5.0`（annotated，打在其后的文档回执提交上，对象 id 与指向 commit 分写）。
 - 测试：`QT_QPA_PLATFORM=offscreen python3 -m pytest -q` → **796 passed**；
-  GUI 60 passed（新增 `test_v050_gui.py` 2 项）。干净 venv
+  GUI 60 passed（新增 `test_v050_gui.py` 2 项）。真干净 venv
   `/tmp/petvenv2`（Python 3.10.12，CI 五包，无 PyQt6，`import PyQt6` →
   `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下为 **768 passed / 7 skipped /
-  2 failed**：2 failed 为既有 `test_v032_meeting.py:776/826` 直接 import
+  2 failed**（6 个 skip 条目 / 7 个节点；`test_v032_meeting:535` 含 2 个节点）。
+  2 failed 为既有 `test_v032_meeting.py:776/826` 直接 import
   `PyQt6.QtCore`，非本版引入；按 P0-1 选 A 留痕，**C-1 真干净 venv 全绿
   口径本期未闭合**。`PYTHONPATH` 注入空 PyQt6 包的模拟为 768 / 5 / 2 +
   2 collection errors，不作为验收证据。
@@ -362,8 +364,9 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   "baseline": {"origin_main": "a838e88", "head": "a838e88", "tags": 10, "tags_remote": 10, "worktree": "docs_batch_pending"},
   "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-01",
             "passed": 796, "gui_passed": 60,
-            "clean_venv": "768 passed / 7 skipped / 2 failed（/tmp/petvenv2，无 PyQt6；C-1 未闭合）",
-            "qtfree_sim": "PYTHONPATH 空 PyQt6 包：768 passed / 5 skipped / 2 failed / 2 collection errors；非验收口径",
+            "clean_venv": "768 passed / 7 skipped / 2 failed（6 个 skip 条目 / 7 个节点；/tmp/petvenv2，无 PyQt6）",
+            "c1_status": "未闭合：实有 2 项 failed（test_v032_meeting:776/826），不是证据形态问题",
+            "fake_pyqt_sim": "768 passed / 5 skipped / 2 failed / 2 collection errors；非验收证据",
             "failed": 2, "skipped_gui_modules": 2, "release_receipt": "5a79e7c: 796 passed（离屏）/ GUI 60"},
   "counts": {"unique_features": 71, "origin_main_reviewed": 41,
              "local_unreviewed": 30, "open_tier1": 2,
