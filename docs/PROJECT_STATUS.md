@@ -1,17 +1,18 @@
 ---
 doc: project-status
 project: Desktop-Pet-Cutter-Generator
-generated_at: 2026-11-27
+generated_at: 2026-12-01
 source_of_truth: code + tests, not roadmap
 status_enum: [released_reviewed, local_unreviewed, open_tier1, waiting_conditions, waiting_authorization, wont_fix]
-branch_state: uncommitted
-review_state: unreviewed_feature_batch
+branch_state: committed_tagged
+review_state: released_v0_4_0
 baseline:
-  scope: local_worktree_only
-  scope_note: "R0 已 push（origin/main = ea591d4）；本批记忆治理 UI 与文档订正为本地未提交改动，clone 看不到。"
+  scope: release_v0_4_0
+  scope_note: "v0.4.0 已提交并打标签（342ed2f 为功能提交点，标签打在紧随其后的文档回执上）；origin/main 仍是 ea591d4，本版未推送。"
   origin_main: ea591d4
-  head: ea591d4
-  tags: 8
+  head: 342ed2f
+  head_note: "v0.4.0 功能提交；查看当前提交用 git log -1，查看版本用 git describe --tags。"
+  tags: 9
   protected_since: ea591d4
   protected_hash_algo: sha256
   protected_note: "断言基线是 tests/test_sway_fields.py:_PROTECTED_SHA256（SHA256）；manifest_io.py / manifest.schema.json 于 v0.3（33264c4）按授权重订；expr_state.py 于 7531ff3 恢复零字节保护。c14c92c… 是 git blob SHA-1，不是断言哈希。"
@@ -24,13 +25,14 @@ baseline:
     expr_state.py: ca4e6ee9ab087474b901c35712a09545657a52061395b65e618729fe4b7ba638
   workflow_sha256: 2f1b3cd6b663b87cf373386ec417e92385e342baf08995e908774bf2c3314b3a
 tests:
-  source: "python3 -m pytest -q"
-  verified_at: 2026-11-27
-  passed: 705            # R0 之后本地工作树回执；本次文档订正未重跑
-  qtfree_sim: "686 passed, 1 skipped（本地工作树回执）"
-  skipped_modules: 1
-  delta_note: "705 - 686 = 19，为 GUI 用例数"
-  release_receipt: "ea591d4: 646 passed；Qt-free 627 passed, 1 skipped"
+  source: "QT_QPA_PLATFORM=offscreen python3 -m pytest -q"
+  verified_at: 2026-12-01
+  passed: 776            # v0.4.0 全量（离屏，含 GUI 用例）
+  gui_passed: 58         # test_pet_window_mouth.py + test_v032_meeting.py
+  qtfree_sim: "未在 v0.4.0 单独重跑；全量已包含 GUI 用例"
+  skipped_modules: 0
+  delta_note: "v0.4.0 全量 776；新增 12 项娱乐语音测试，并修复原有 GUI 白名单失败"
+  release_receipt: "342ed2f: 776 passed（离屏）；GUI 58 passed；离屏冒烟通过；ea591d4: 646 passed"
 counts:
   unique_features: 71
   origin_main_reviewed: 41   # 1cfa1d7 已放行范围内
@@ -63,9 +65,25 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - `waiting_authorization`：已清空；`AUTH-01`~`AUTH-05` 已按授权落地为 `local_unreviewed`。
 - `wont_fix`：明确否决或设计边界，禁止作为新任务重新捡回。
 - **PART-\* 已废弃**：不再作为独立状态；缺口统一进 `open_tier1`。
-- **scope = local_worktree_only**：本文件的判定基于本地工作树，不是验收结论，
-  也不表示已 push。`origin/main` 仍是 `ea591d4`；clone 下来看不到这些未提交文件。
+- **scope = release_v0_4_0**：本版已提交并打 `v0.4.0` 标签，但**未推送**；
+  `origin/main` 仍是 `ea591d4`。交接细节见 `docs/HANDOFF_V0_4.md`。
 - “默认关”不代表没实现；只代表配置里默认 `false`，避免默认联网/花钱。
+
+---
+
+### v0.4.0 发布回执（2026-12-01）
+
+- 功能提交：`342ed2f feat(entertainment): 增加语音讨论房间与按形象的语音流水线`；
+  标签：`v0.4.0`（打在紧随其后的文档回执提交上）。
+- 测试：`QT_QPA_PLATFORM=offscreen python3 -m pytest -q` → **776 passed**；
+  GUI 用例 58 passed；离屏冒烟（娱乐窗口、圆形头像、音量/静音、续跑、音色对话框）通过。
+- 主要新增：娱乐语音房间、音档/接口按形象隔离、按句合成与缓存、
+  克隆预处理与授权确认、嘉宾内置音色、讨论轮数可配、历史导出与续跑、
+  圆形头像、逐席静音/音量/试听。
+- 同批发布此前的本地批次：记忆治理 UI、文档阅读、联网检索、会议面板接线。
+- 未验证：真实声卡播放、Windows/macOS、真实 Qwen3-TTS 合成；
+  详细限制与下一步见 `docs/HANDOFF_V0_4.md`。
+- 未推送：`origin/main` 仍为 `ea591d4`。
 
 ---
 
