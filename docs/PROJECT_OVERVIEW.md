@@ -1,7 +1,7 @@
 # 项目全景说明（Desktop Pet Cutter / 图片转桌宠）
 
-> 生成日期：2026-11-27
-> 依据：当前本地工作树（未提交），代码与测试为准，不描述愿望。
+> 生成日期：2026-12-01
+> 依据：已推送的 `v0.4.0`（`origin/main = 2957da3`），代码与测试为准，不描述愿望。
 > 详细功能 ID 与逐条证据见 [PROJECT_STATUS.md](PROJECT_STATUS.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
@@ -20,24 +20,24 @@
 
 | 项 | 当前值 |
 |---|---|
-| 分支状态 | 本地工作树，`origin/main = ea591d4`，**未 commit / 未 push** |
-| 测试 | `645 passed`（系统环境，含 PyQt6） |
-| Qt-free 验证 | 真干净 venv：`626 passed, 1 skipped` |
-| GUI 用例差 | 645 − 626 = 19：来自 `tests/test_pet_window_mouth.py`（19 条，需 PyQt6）；另有 1 条参数化用例的 ID 在两版 pytest 下命名不同，不是增减 |
+| 分支状态 | 已推送，`origin/main = HEAD = 2957da3`（`v0.4.0`） |
+| 测试 | `776 passed`（离屏，含 PyQt6 GUI 用例） |
+| Qt-free 验证 | 未在 v0.4.0 单独重跑；全量已包含 GUI 用例 |
+| GUI 用例 | 58 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` |
 | 保护文件 | 7 项零 diff（`anim.py`、`arbiter.py`、`manifest_io.py`、`manifest.schema.json`、`effect_table.json`、`expr_state.py`、`.github/workflows/`） |
 | 新增 Python 依赖 | 0 |
 | 仓库内模型权重 | 无，全部用户自备 |
 | 默认网络 | 关闭 |
 
-功能计数（PROJECT_STATUS 口径，scope = `local_worktree_only`）：
+功能计数（PROJECT_STATUS 口径，scope = `release_v0_4_0`）：
 
 - **71** 个功能点 = **41** 已放行 + **30** 本地未审（30 指 `review_split.local_unreviewed_ids` 的 30 个 ID，含 AUTH-01~05 落地项）；
 - `open_tier1 = 2`、`waiting_conditions = 5`、`wont_fix = 10`、`issues = 15` 是**独立的状态 / 问题计数，不与 71 相加**，也不从 30 里扣减；
 - 因此不要用 `41 + 30 + 2 + 5` 这种口径汇总；同一个功能可能同时带 `local_unreviewed` 与 `open_tier1` 标记，按 ID 引用，不按数字相加；
 - PROJECT_STATUS §1 标题仍写「69 条 FEAT-*」，与 front-matter 的 71 有 2 条差异；**以 counts 与 `review_split` 的 ID 列表为准**，该表头差异登记进 R0 订正清单；
-- `origin/main` 仍是 `ea591d4`，clone 下来看不到当前工作树内容。
+- v0.4.0 已推送到 `origin/main`（`2957da3`），clone 下来即为当前工作树内容。
 
-> **当前阶段判断**：R0 已发布；后续工作树按新批次核对。§11 只是候选池，不是排期。
+> **当前阶段判断**：v0.4.0 已发布并推送；后续按新批次另算。§11 只是候选池，不是排期。
 
 ---
 
@@ -221,8 +221,7 @@ flowchart LR
 - `enable_search` 只是「允许联网」，不保证每次检索；是否强制由服务商决定。
 - 搜索模式不发送 `response_format`；模型可能返回普通文本，此时按中性表情显示。
 - 气泡长文本只显示前 `bubble_chars` 字，全文在聊天记录窗口。
-- R0 已 push（`origin/main = ea591d4`，8 条 tag）；本批记忆治理 UI 与文档订正
-  仍未 commit / 未 push。
+- v0.4.0 已 push（`origin/main = 2957da3`，9 条 tag，含 `v0.4.0`）；工作树干净。
 
 ### 7.4 等条件项
 
@@ -364,8 +363,7 @@ python3 desktop_pet/launch.py --cli
 
 ## 12. 授权与提交边界
 
-- R0 已 push（`origin/main = ea591d4`，8 条 tag）；本批记忆治理 UI 与文档订正
-  仍未 commit / 未 push，需用户验收后再按显式路径提交。
+- v0.4.0 已 push（`origin/main = 2957da3`，9 条 tag）；工作树干净，无未提交改动。
 - 保护 7 项零 diff；如需改动，必须单独授权。
 - 默认零网络；新增联网能力必须默认关，并保留显式开关与失败提示。
 - 不新增 Python 依赖、不下载模型权重。

@@ -4,14 +4,14 @@ project: Desktop-Pet-Cutter-Generator
 generated_at: 2026-12-01
 source_of_truth: code + tests, not roadmap
 status_enum: [released_reviewed, local_unreviewed, open_tier1, waiting_conditions, waiting_authorization, wont_fix]
-branch_state: committed_tagged
+branch_state: committed_tagged_pushed
 review_state: released_v0_4_0
 baseline:
   scope: release_v0_4_0
-  scope_note: "v0.4.0 已提交并打标签（342ed2f 为功能提交点，标签打在紧随其后的文档回执上）；origin/main 仍是 ea591d4，本版未推送。"
-  origin_main: ea591d4
-  head: 342ed2f
-  head_note: "v0.4.0 功能提交；查看当前提交用 git log -1，查看版本用 git describe --tags。"
+  scope_note: "v0.4.0 已提交、打标签并推送（origin/main = 2957da3，标签 v0.4.0 同步）；342ed2f 为功能提交点，2957da3 为忽略规则收尾提交。"
+  origin_main: 2957da3
+  head: 2957da3
+  head_note: "v0.4.0 推送后的 HEAD；查看当前提交用 git log -1，查看版本用 git describe --tags。"
   tags: 9
   protected_since: ea591d4
   protected_hash_algo: sha256
@@ -65,8 +65,8 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - `waiting_authorization`：已清空；`AUTH-01`~`AUTH-05` 已按授权落地为 `local_unreviewed`。
 - `wont_fix`：明确否决或设计边界，禁止作为新任务重新捡回。
 - **PART-\* 已废弃**：不再作为独立状态；缺口统一进 `open_tier1`。
-- **scope = release_v0_4_0**：本版已提交并打 `v0.4.0` 标签，但**未推送**；
-  `origin/main` 仍是 `ea591d4`。交接细节见 `docs/HANDOFF_V0_4.md`。
+- **scope = release_v0_4_0**：本版已提交、打 `v0.4.0` 标签并推送到 `origin/main`
+  （`2957da3`）。交接细节见 `docs/HANDOFF_V0_4.md`。
 - “默认关”不代表没实现；只代表配置里默认 `false`，避免默认联网/花钱。
 
 ---
@@ -83,7 +83,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - 同批发布此前的本地批次：记忆治理 UI、文档阅读、联网检索、会议面板接线。
 - 未验证：真实声卡播放、Windows/macOS、真实 Qwen3-TTS 合成；
   详细限制与下一步见 `docs/HANDOFF_V0_4.md`。
-- 未推送：`origin/main` 仍为 `ea591d4`。
+- 已推送：`ea591d4..2957da3` 推到 `origin/main`，标签 `v0.4.0` 同步推送。
 
 ---
 
@@ -331,11 +331,11 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 ```json
 {
   "project": "Desktop-Pet-Cutter-Generator",
-  "date": "2026-11-27",
-  "baseline": {"origin_main": "ea591d4", "head": "ea591d4", "tags": 8, "worktree": "uncommitted"},
-  "tests": {"source": "python3 -m pytest -q", "verified_at": "2026-11-27",
-            "passed": 705, "qtfree_sim": "686 passed, 1 skipped（本地工作树回执）", "failed": 0,
-            "skipped_gui_modules": 1, "release_receipt": "ea591d4: 646 / 627+1skip"},
+  "date": "2026-12-01",
+  "baseline": {"origin_main": "2957da3", "head": "2957da3", "tags": 9, "worktree": "clean"},
+  "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-01",
+            "passed": 776, "gui_passed": 58, "qtfree_sim": "未在 v0.4.0 单独重跑；全量已含 GUI 用例", "failed": 0,
+            "skipped_gui_modules": 0, "release_receipt": "342ed2f: 776 passed（离屏）/ GUI 58"},
   "counts": {"unique_features": 71, "origin_main_reviewed": 41,
              "local_unreviewed": 30, "open_tier1": 2,
              "waiting_conditions": 5, "waiting_authorization": 0,

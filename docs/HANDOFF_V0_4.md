@@ -176,7 +176,7 @@ git describe --tags
 
 ```text
 项目：/home/wxx/my_project/Desktop-Pet-Cutter-Generator
-版本：v0.4.0（已提交、已打标签，未推送）
+版本：v0.4.0（已提交、已打标签并推送；origin/main = 2957da3）
 测试：QT_QPA_PLATFORM=offscreen python3 -m pytest -q  →  776 passed
 启动：python3 desktop_pet/launch.py
 先读：README.md、docs/PROJECT_STATUS.md、docs/HANDOFF_V0_4.md
