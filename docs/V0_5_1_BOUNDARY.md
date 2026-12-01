@@ -93,3 +93,20 @@
 - 每批：`QT_QPA_PLATFORM=offscreen python3 -m pytest -q` 全量；最后真干净 venv
   `/tmp/petvenv2` 复测并点名 `test_no_time_decay_and_revive`。
 - 回执按交接文档 §14 模板填；`apply_decay` 移除单列一行，不混进「新增功能」。
+
+## 8. §14 回执（本轮实测）
+
+| 项 | 结果 |
+|---|---|
+| 提交序列 | `c9b4e1a` fix(记忆 UI) → `39cde27` docs(边界) → `51c0f83` P1 → `e069f7f` P2 → `a2279a2` P3（未 push、未新 tag） |
+| 离屏全量 | `807 passed`（v0.5.0 基线 796，HEAD 累计 +11） |
+| 干净 venv | `775 passed / 7 skipped / 2 failed`（合计 784；2 failed 为既有 `test_v032_meeting:776/826` 直接 import PyQt6） |
+| 差值 | `807 − 784 = 23`（25 个用例被两个模块级 skip 折成 2 节点） |
+| **移除 `apply_decay`** | **单列一行**：运行时调用点 N = 0；`test_revive_and_decay_floor` → `test_no_time_decay_and_revive`，1 换 1；保留 `cooldown` 与事件驱动回升 |
+| 关系断言 | 2/85 − 50 = 2/35；2/50 + 50 = 3/0；5/0 心不溢出；单次 −80 按 −50；同场同类信号第 2 次不重复；默认单向；寒暄轮 mtime 不变 |
+| 蒸馏实测 | 18 槽位 / N=5 时：每满 5 条新槽位调用 1 次；输出键数 = 本次 agents 内命中数；未知 sku 丢弃；失败不改游标下轮补写 |
+| 隔离与召回 | A 的 gist 只进 A 的 `__meeting.json`；B 的 `[recall]` 不含 A 的 gist；`[recall]` 全文无「请演得像记不清」 |
+| tier | 刚蒸馏条目 `exact`，旧条目 `fuzzy`；`user_explicit` 骨架永远 `exact`；纪元按蒸馏轮次推进，不用墙钟 |
+| 偏离 | `exact` 目前也只注入 gist（附 `raw: available`），主干 detail 留在 `.raw` 未进 prompt；不硬删、可按 cue 升档，后续要补 detail 注入不改变数据格式 |
+| 红线 | 三开关全关 `prompt 逐字一致 True`；保护 7 项与 `arbiter.py` 零 diff；不新增网络面 / 第四个开关 |
+| 未闭合 | 2 个既有失败仍为 `test_v032_meeting.py:776/826`；`v0.5.0` tag 与远端未动 |

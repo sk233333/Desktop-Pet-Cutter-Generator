@@ -46,15 +46,15 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 | 环境 | 结果 | 说明 |
 |---|---|---|
-| 离屏全量（有 PyQt6，HEAD） | `801 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q` |
-| 干净 venv（无 PyQt6，HEAD） | `769 passed / 7 skipped / 2 failed`（合计 778） | `/tmp/petvenv2`，CI 五包，见 4.4 |
-| 差值 | `801 − 778 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点 |
+| 离屏全量（有 PyQt6，HEAD） | `807 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q` |
+| 干净 venv（无 PyQt6，HEAD） | `775 passed / 7 skipped / 2 failed`（合计 784） | `/tmp/petvenv2`，CI 五包，见 4.4 |
+| 差值 | `807 − 784 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点 |
 
 - `test_pet_window_mouth.py` 19 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
 - `test_v050_gui.py` 6 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
-- 25 个用例 − 2 个 skip 节点 = 23，与 `801 − 778` 对齐。
+- 25 个用例 − 2 个 skip 节点 = 23，与 `807 − 784` 对齐。
 - v0.5.0 tag 回执仍为 `796 passed`（当时 `test_v050_gui.py` 只有 2 个用例）；
-  HEAD 补齐记忆治理 UI 后新增 5 项测试（`test_v050_gui.py` 4 项 + 纯逻辑 1 项）。
+  HEAD 依次追加：记忆治理 UI 5 项、v0.5.1 P1 2 项 / P2 2 项 / P3 2 项。
 
 ### 4.2 七个 skip 是谁
 
@@ -63,7 +63,7 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 | 位置 | 数量 | 原因 |
 |---|---|---|
 | `tests/test_pet_window_mouth.py:17` | 1（模块级，覆盖该文件 19 用例） | 干净 venv 无 PyQt6，按 D 档整文件 skip |
-| `tests/test_v050_gui.py:14` | 1（模块级，覆盖该文件 2 用例） | `importorskip("PyQt6")` |
+| `tests/test_v050_gui.py:14` | 1（模块级，覆盖该文件 6 用例） | `importorskip("PyQt6")` |
 | `tests/test_v032_meeting.py:469` | 1 | `importorskip("PyQt6.QtCore")` |
 | `tests/test_v032_meeting.py:535` | 2 | 同上 |
 | `tests/test_v032_meeting.py:559` | 1 | 同上 |

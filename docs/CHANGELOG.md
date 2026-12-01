@@ -2,6 +2,22 @@
 
 按时间倒序。只记会影响观感或数据格式的行为变更；内部重构不列。
 
+## v0.5.1（记忆蒸馏与关系层优化，2026-12-01）
+
+- **关系进度条**：新增 `affinity ∈ [0,99]`，新 pair 一律 `2 心 / 50`；单次事件
+  ±50 封顶，跨 100 升心、低于 0 降心，5 心 / 0 心不溢出；默认只改受影响方单向；
+  每对每场每类信号最多 1 次（冷却位随文件持久化）。旧关系文件缺 `affinity` 按 50 补齐。
+- **取消时间衰减**：删除 `relation_store.apply_decay`，好感不再按墙钟回落；
+  `relation` 只在信号命中的事件轮写入，无 target / 寒暄轮内容与 mtime 均不变。
+  `test_revive_and_decay_floor` 重写为 `test_no_time_decay_and_revive`，1 换 1。
+- **四动作契约**：`append_turn`（每轮 0 调用写 `.hot/<meeting>.jsonl` 结构化槽位）、
+  `apply_affinity_delta`（0 调用写关系格子）、`distill`（累计 N 条新槽位才 1 次调用，
+  按 sku 各出一份 gist，游标防重复）、`recall`（0 调用，只注入一行 `[recall]`）。
+  会议散场不再每轮写 `.raw`；冷层只在蒸馏点写一次，不硬删 `.raw`。
+- **tier 与 `[recall]`**：按蒸馏轮次推进 `memory/<scope>.tier` 纪元（不用墙钟）；
+  条目记录 `epoch`，刚蒸馏的为 `exact`、旧条目转 `fuzzy`；`user_explicit` 骨架免疫模糊；
+  `[recall]` 为一行纯值 + 一句 gist，与 `[tone]` 同属 `source: code`，全文无「请演得像记不清」。
+
 ## v0.5.0（人设两层 / 记忆写回 / 关系矩阵，2026-12-01）
 
 - 新增**三块默认关、彼此独立**的能力：`persona_v5.enabled`（性格形式层 +

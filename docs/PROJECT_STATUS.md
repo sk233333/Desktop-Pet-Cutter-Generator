@@ -86,9 +86,10 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   `PyQt6.QtCore`，非本版引入；按 P0-1 选 A 留痕，**C-1 真干净 venv 全绿
   口径本期未闭合**。`PYTHONPATH` 注入空 PyQt6 包的模拟为 768 / 5 / 2 +
   2 collection errors，不作为验收证据。
-- HEAD 增量（v0.5.0 tag 之后）：补齐记忆治理 UI 后离屏全量为 **801 passed**，
-  干净 venv 为 **769 passed / 7 skipped / 2 failed**（新增 5 项测试：
-  `test_v050_gui.py` 4 项 + 纯逻辑 1 项）；状态真源以 main HEAD 为准。
+- HEAD 增量（v0.5.0 tag 之后）：记忆治理 UI 5 项 + v0.5.1 P1/P2/P3 各 2 项，
+  离屏全量 **807 passed**，干净 venv **775 passed / 7 skipped / 2 failed**
+  （7 skipped 仍是 6 条目 / 7 节点；2 failed 仍是 `test_v032_meeting:776/826`）；
+  状态真源以 main HEAD 为准。
 - 保护 7 项零 diff（基线自 `ea591d4` 前移至 `v0.4.0`，工作树与
   `v0.4.0..HEAD` 两条 `git diff --name-only` 均为空），`arbiter.py` 零 diff。
 - 主要新增：性格形式层 / 故事层按需注入、记忆 `.raw → 蒸馏 → pending →
