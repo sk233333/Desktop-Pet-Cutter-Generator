@@ -425,6 +425,7 @@ def test_hot_slots_multiview_and_recall(tmp_path):
     b = mw.load_episodes("b", "y", "meeting", "", tmp_path)
     assert a[0]["text"] == "A 认为会下雨" and a[0]["topic"] == "雨"
     assert b[0]["text"] == "B 认为不会"
+    assert a[0]["epoch"] >= 1 and mw.read_epoch("a", "x", tmp_path) >= 1
     # 游标：同一批不重复蒸馏
     assert mw.distill_meeting(mid, agents, provider, need=2, root=tmp_path) == {}
     assert len(calls) == 1
@@ -455,6 +456,44 @@ def test_distill_failure_keeps_cursor(tmp_path):
                               root=tmp_path) == {"a": 1}
     assert mw.load_episodes("a", "x", "meeting", "", tmp_path)[0]["text"] == \
         "补写成功"
+
+
+# ---------- P3 tier 与 [recall] ----------
+
+def test_tier_exact_then_fuzzy(tmp_path):
+    cfg = {"memory_autowrite": {"enabled": True}}
+    mw.save_episodes("a", "x", "owner", "", [
+        {"text": "主人喜欢猫", "at": "2026-11-01T10:00:00", "epoch": 0}],
+        tmp_path)
+    assert "tier: fuzzy" in mw.recall_block(cfg, "a", "x", "猫",
+                                            root=tmp_path)
+    assert mw.bump_epoch("a", "x", tmp_path) == 1
+    mw.save_episodes("a", "x", "owner", "", [
+        {"text": "主人喜欢猫", "at": "2026-11-02T10:00:00", "epoch": 1}],
+        tmp_path)
+    line = mw.recall_block(cfg, "a", "x", "猫", root=tmp_path)
+    assert "tier: exact" in line and "主人喜欢猫" in line
+    assert "请演得" not in line
+    # 下一次蒸馏推进纪元：旧条目自然转 fuzzy，不用墙钟
+    mw.bump_epoch("a", "x", tmp_path)
+    assert "tier: fuzzy" in mw.recall_block(cfg, "a", "x", "猫",
+                                            root=tmp_path)
+    # 显式事实骨架免疫模糊
+    mw.save_episodes("a", "x", "owner", "", [
+        {"text": "主人叫小明", "source": "user_explicit", "epoch": 0}],
+        tmp_path)
+    assert "tier: exact" in mw.recall_block(cfg, "a", "x", "小明",
+                                            root=tmp_path)
+
+
+def test_recall_block_reaches_prompt(tmp_path):
+    cfg = {"memory_autowrite": {"enabled": True}}
+    mw.save_episodes("a", "x", "owner", "", [
+        {"text": "主人怕雨", "at": "2026-11-01T10:00:00", "epoch": 0}],
+        tmp_path)
+    block = mw.recall_block(cfg, "a", "x", "雨", root=tmp_path)
+    prompt = cc.build_system_prompt({"name": "A"}, {}, [block], now=0)
+    assert "[recall]" in prompt and "主人怕雨" in prompt
 
 
 # ---------- P4 互揭短 ----------

@@ -297,14 +297,10 @@ class ChatWorker(QThread):
         memories = list(self.memories or [])
         if memory_writer.auto_write_enabled(self.cfg):
             try:
-                hearts = 0
-                if relation_enabled(self.cfg):
-                    hearts = hearts_of(
-                        load_relations(self.sku, self.stem), "owner")
-                extra = memory_writer.recall_for_prompt(
-                    self.cfg, self.sku, self.stem, user_text,
-                    relation=hearts)
-                memories.extend(x for x in extra if x not in memories)
+                block = memory_writer.recall_block(
+                    self.cfg, self.sku, self.stem, user_text)
+                if block:
+                    memories.append(block)
             except Exception:          # noqa: BLE001 —— 召回失败按无记忆
                 pass
         sys_msg = build_system_prompt(

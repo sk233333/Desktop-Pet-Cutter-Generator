@@ -315,6 +315,10 @@ def _clean_entry(raw) -> dict | None:
     source = str(raw.get("source") or "observed")
     entry["source"] = source if source in SOURCES else "observed"
     entry["active"] = raw.get("active") is not False
+    try:
+        entry["epoch"] = max(0, int(raw.get("epoch") or 0))
+    except (TypeError, ValueError):
+        entry["epoch"] = 0
     for key, limit in (("key", 40), ("supersedes", MAX_TEXT),
                        ("superseded_by", MAX_TEXT), ("topic", 60),
                        ("meeting", 64)):
@@ -545,6 +549,54 @@ def retry_pending(sku, stem="", kind="owner", other="", provider=None,
     return written
 
 
+def epoch_path(sku, stem="", root=None) -> Path | None:
+    if not valid_sku(sku) or not valid_stem(stem):
+        return None
+    return ((Path(root) if root else default_root())
+            / f"{scope_key(sku, stem)}.tier")
+
+
+def read_epoch(sku, stem="", root=None) -> int:
+    p = epoch_path(sku, stem, root)
+    if p is None:
+        return 0
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return max(0, int(data.get("epoch") if isinstance(data, dict) else 0))
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def bump_epoch(sku, stem="", root=None) -> int:
+    """按「蒸馏轮次」推进档位纪元；不用墙钟。"""
+    p = epoch_path(sku, stem, root)
+    if p is None:
+        return 0
+    value = read_epoch(sku, stem, root) + 1
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"epoch": value}), encoding="utf-8")
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        _warn(f"epoch:{p}", f"档位纪元写盘失败：{exc}")
+        return 0
+    return value
+
+
+def tier_of_entry(entry, sku, stem="", root=None) -> str:
+    if isinstance(entry, dict) and entry.get("source") == "user_explicit":
+        return "exact"            # 显式事实骨架免疫模糊
+    current = read_epoch(sku, stem, root)
+    try:
+        epoch = int(entry.get("epoch") or 0) if isinstance(entry, dict) else 0
+    except (TypeError, ValueError):
+        epoch = 0
+    return "exact" if current > 0 and epoch == current else "fuzzy"
+
+
 def maybe_distill(sku, stem="", kind="owner", other="", provider=None,
                   every: int = DEFAULT_DISTILL_EVERY, root=None,
                   now=None) -> int:
@@ -564,6 +616,9 @@ def maybe_distill(sku, stem="", kind="owner", other="", provider=None,
             enqueue_pending(scope, records, root)
             return 0
         if items:
+            epoch = bump_epoch(sku, stem, root)
+            for item in items:
+                item["epoch"] = epoch
             entries = load_episodes(sku, stem, kind, other, root)
             save_episodes(sku, stem, kind, other,
                           merge_entries(entries, items), root)
@@ -774,9 +829,10 @@ def distill_meeting(meeting_id, agents, provider, need: int = DEFAULT_DISTILL_EV
         return {}
     written: dict[str, int] = {}
     for sku, view in views.items():
+        epoch = bump_epoch(sku, allowed[sku], root)
         entry = {"text": view["gist"], "topic": view.get("topic") or "",
                  "key": f"meeting:{meeting_id}"[:40],
-                 "meeting": str(meeting_id),
+                 "meeting": str(meeting_id), "epoch": epoch,
                  "source": "observed", "importance": 3}
         entries = load_episodes(sku, allowed[sku], "meeting", "", root)
         save_episodes(sku, allowed[sku], "meeting", "",
@@ -787,9 +843,12 @@ def distill_meeting(meeting_id, agents, provider, need: int = DEFAULT_DISTILL_EV
     return written
 
 
-def recall_block(cfg, sku, stem="", query="", tier="fuzzy",
+def recall_block(cfg, sku, stem="", query="", tier=None,
                  root=None) -> str:
-    """一行 ``[recall]`` 纯值 + 一句 gist；开关关时返回空串。"""
+    """一行 ``[recall]`` 纯值 + 一句 gist；开关关时返回空串。
+
+    ``tier`` 为 None 时按条目所在蒸馏纪元判断 exact / fuzzy。
+    """
     if not auto_write_enabled(cfg):
         return ""
     entries = (load_episodes(sku, stem, "owner", "", root)
@@ -801,6 +860,8 @@ def recall_block(cfg, sku, stem="", query="", tier="fuzzy",
     stamp = str(picked[0].get("at") or "")
     scope = stamp[:7] if len(stamp) >= 7 else "unknown"
     strength = similarity(query, gist)
+    if tier is None:
+        tier = tier_of_entry(picked[0], sku, stem, root)
     line = (f"[recall] tier: {str(tier)[:8]} | strength: {strength:.2f} | "
             f"scope: {scope} | raw: available")
     return f"{line}\n{gist}"
