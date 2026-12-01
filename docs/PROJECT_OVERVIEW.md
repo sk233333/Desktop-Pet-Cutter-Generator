@@ -1,7 +1,7 @@
 # 项目全景说明（Desktop Pet Cutter / 图片转桌宠）
 
 > 生成日期：2026-12-01
-> 依据：已推送的 `v0.4.0`（`origin/main = 2957da3`），代码与测试为准，不描述愿望。
+> 依据：已提交的 `v0.5.0`（功能提交 `5a79e7c`），代码与测试为准，不描述愿望。
 > 详细功能 ID 与逐条证据见 [PROJECT_STATUS.md](PROJECT_STATUS.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
@@ -20,24 +20,24 @@
 
 | 项 | 当前值 |
 |---|---|
-| 分支状态 | 已推送，`origin/main = HEAD = 2957da3`（`v0.4.0`） |
-| 测试 | `776 passed`（离屏，含 PyQt6 GUI 用例） |
-| Qt-free 验证 | 未在 v0.4.0 单独重跑；全量已包含 GUI 用例 |
-| GUI 用例 | 58 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` |
+| 分支状态 | 已提交，功能提交 `5a79e7c`（`v0.5.0`）；文档回执紧随其后 |
+| 测试 | `796 passed`（离屏，含 PyQt6 GUI 用例） |
+| Qt-free 验证 | 新增 18 项 Qt-free 在 `MPLBACKEND=Agg` 下全过；屏蔽 PyQt6 模拟 768 passed / 7 skipped / 2 项既有失败 |
+| GUI 用例 | 60 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` + `tests/test_v050_gui.py` |
 | 保护文件 | 7 项零 diff（`anim.py`、`arbiter.py`、`manifest_io.py`、`manifest.schema.json`、`effect_table.json`、`expr_state.py`、`.github/workflows/`） |
 | 新增 Python 依赖 | 0 |
 | 仓库内模型权重 | 无，全部用户自备 |
 | 默认网络 | 关闭 |
 
-功能计数（PROJECT_STATUS 口径，scope = `release_v0_4_0`）：
+功能计数（PROJECT_STATUS 口径，scope = `release_v0_5_0`）：
 
 - **71** 个功能点 = **41** 已放行 + **30** 本地未审（30 指 `review_split.local_unreviewed_ids` 的 30 个 ID，含 AUTH-01~05 落地项）；
 - `open_tier1 = 2`、`waiting_conditions = 5`、`wont_fix = 10`、`issues = 15` 是**独立的状态 / 问题计数，不与 71 相加**，也不从 30 里扣减；
 - 因此不要用 `41 + 30 + 2 + 5` 这种口径汇总；同一个功能可能同时带 `local_unreviewed` 与 `open_tier1` 标记，按 ID 引用，不按数字相加；
 - PROJECT_STATUS §1 标题仍写「69 条 FEAT-*」，与 front-matter 的 71 有 2 条差异；**以 counts 与 `review_split` 的 ID 列表为准**，该表头差异登记进 R0 订正清单；
-- v0.4.0 已推送到 `origin/main`（`2957da3`），clone 下来即为当前工作树内容。
+- v0.5.0 功能提交 `5a79e7c` 已生成，文档回执紧随其后；clone 后以 `git log -1` 为准。
 
-> **当前阶段判断**：v0.4.0 已发布并推送；后续按新批次另算。§11 只是候选池，不是排期。
+> **当前阶段判断**：v0.5.0 已实现并提交；三块新能力默认关，后续按 v0.5.1 候选另算。
 
 ---
 
