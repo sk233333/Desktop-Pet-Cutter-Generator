@@ -3,7 +3,7 @@
     "desktop-pet": {
       "command": "python3",
       "args": [
-        "/home/wxx/my_project/Desktop-Pet-Cutter-Generator/desktop_pet/pet_window.py",
+        "${REPO_ROOT}/desktop_pet/pet_window.py",
         "--mcp-stdio",
         "--sku",
         "custom",

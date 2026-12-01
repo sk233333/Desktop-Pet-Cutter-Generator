@@ -83,7 +83,7 @@ def test_v035_pet_max_tokens_isolated_and_kept_on_rebind(tmp_path):
 
     cfg = cc.write_pet_max_tokens("cat", "a", 4096, p)
     assert cc.pet_max_tokens(cfg, "cat", "a") == 4096
-    assert cc.pet_max_tokens(cfg, "cat", "b") == 120      # 未设仍用全局
+    assert cc.pet_max_tokens(cfg, "cat", "b") == 512      # 未设仍用全局
     assert cc.pet_chat_override(cfg, "cat", "b").get("max_tokens") is None
 
     cfg = cc.apply_pet_chat_profile("cat", "a", {
@@ -123,9 +123,20 @@ def test_v035_key_falls_back_to_saved_ai_motion_key(monkeypatch):
 
 def test_v035_thinking_disabled_only_for_declared_or_longcat():
     assert cp._thinking_disabled({}, "https://api.longcat.chat/openai/v1")
+    assert cp._thinking_disabled({}, "https://tokenhub.tencentmaas.com/v1")
     assert cp._thinking_disabled({"thinking": "disabled"},
                                  "https://api.openai.com/v1")
     assert not cp._thinking_disabled({}, "https://api.openai.com/v1")
+
+
+def test_v035_reasoning_only_stream_is_recognized():
+    """推理模型先吐 reasoning_content 时，正文为空要能被识别出来。"""
+    obj = {"choices": [{"delta": {"reasoning_content": "先想一下"}}]}
+    assert cp._reasoning_of(obj) == "先想一下"
+    assert cp._content_of(obj) == ""
+    plain = {"choices": [{"delta": {"content": "你好"}}]}
+    assert cp._reasoning_of(plain) == ""
+    assert cp._content_of(plain) == "你好"
 
 
 def test_v035_chat_panel_has_saved_selector_and_auto_apply():

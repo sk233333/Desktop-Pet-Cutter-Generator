@@ -81,12 +81,15 @@ def _ai_motion_key(cfg) -> str:
 def resolve_key(cfg) -> str:
     """环境变量 > 钥匙串 > 0600 文件 > AI 接口本地 key；都没有返回空串。"""
     chat = _chat(cfg)
+    if chat.get("profile_key_only"):
+        # 专家席优先使用配置专属文件；不继承全局 Key 或 AI 动作凭据。
+        name = str(chat.get("key_env") or "").strip()
+        return _file_key(chat) if chat.get("key_file") else os.environ.get(name, "")
     name = key_env_name(cfg)
     env = os.environ.get(name, "")
     if env:
         return env
-    return (_keyring_key(chat, name) or _file_key(chat)
-            or _ai_motion_key(cfg))
+    return _keyring_key(chat, name) or _file_key(chat) or _ai_motion_key(cfg)
 
 
 def key_source(cfg) -> str:

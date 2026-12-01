@@ -426,3 +426,418 @@ def test_v032_example_is_default_off_without_ids_or_hosts():
     for role in data["roles"] + [data["devil"]]:
         assert role["chat"]["base_url"] == ""
         assert role["chat"]["model"] == ""
+
+
+def _expert_agents():
+    from multi_agent_runtime import EXPERT_ROLES
+
+    return [{"name": f"{i}号席 · {EXPERT_ROLES[role][0]}", "expert_role": role,
+             "persona": "不应注入的人设", "sku": "pet", "cfg": {
+                 "provider": "p",
+                 "profiles": {"p": {"stream": "none", "json_mode": "object"}},
+                 "chat": {"enabled": True, "base_url": f"https://seat{i}.invalid/v1",
+                          "model": f"model{i}", "key_env": f"TEST_EXPERT_SEAT_{i}",
+                          "search": True, "max_tokens": 100},
+                 "skus": {"pet": {"chat": {"search": True, "model": "pet"}}},
+                 "routing": {"enabled": True}}}
+            for i, role in enumerate(("product", "architect"), 1)]
+
+
+def test_expert_resume_separates_previous_and_current_round():
+    from multi_agent_runtime import discuss
+
+    agents = _expert_agents()
+    a, b = [agent["name"] for agent in agents]
+    prior = [{"round": 1, "replies": [{"agent": a, "text": "甲独立判断"},
+                                       {"agent": b, "text": "乙独立判断"}]},
+             {"round": 2, "replies": [{"agent": a, "text": "甲本轮新判断"},
+                                       {"agent": b, "text": "", "error": True}]}]
+    prompts = []
+    texts = iter(("乙续写新判断", "甲第三轮", "乙第三轮"))
+    result = discuss("议题", agents, lambda p: prompts.append(p) or next(texts),
+                     expert=True, start_round=2, start_offset=1, rounds=2,
+                     prior_rounds=prior, carry=prior[-1]["replies"][:1])
+    assert "甲独立判断" in prompts[0]
+    assert "甲本轮新判断" not in prompts[0] and "乙独立判断" not in prompts[0]
+    assert "乙续写新判断" in prompts[1] and "甲本轮新判断" in prompts[2]
+    assert all("独立判断" not in prompt for prompt in prompts[1:])
+    assert [rnd["round"] for rnd in result["rounds"]] == [1, 2, 3]
+    assert len(result["transcript"]) == 6 and result["errors"] == 0
+
+
+def test_expert_worker_host_context_and_provider_isolation(monkeypatch):
+    pytest.importorskip("PyQt6.QtCore")
+    import chat_provider as cp
+    import multi_agent_ui as ui
+    import web_search
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("专家模式不应调用桌宠人设、过滤或联网检索")
+
+    monkeypatch.setattr(ui, "persona_block", forbidden)
+    monkeypatch.setattr(ui, "guard_reply", forbidden)
+    # 本机未配置联网搜索时，专家会不应发起检索（主持席检索另见专门用例）
+    monkeypatch.setattr(web_search, "ready", lambda cfg: False)
+    monkeypatch.setattr(web_search, "research", forbidden)
+    monkeypatch.setenv("TEST_EXPERT_SEAT_1", "fake-seat-one")
+    monkeypatch.setenv("TEST_EXPERT_SEAT_2", "fake-seat-two")
+    payloads = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {
+                "content": f"测试发言<{len(payloads)}>"}}]}).encode()
+
+    def open_fake(req, *, timeout):
+        payloads.append((req.full_url, req.get_header("Authorization"), json.loads(req.data)))
+        return Response()
+
+    monkeypatch.setattr(cp.urllib.request, "urlopen", open_fake)
+    agents = _expert_agents()
+    original = json.dumps(agents)
+    worker = ui.DiscussWorker(agents, "议题" + "甲" * 5000 + "未送入总结的附件末尾",
+                              rounds=3, expert=True, web_search=True, max_tokens=300)
+    steps, replies, results, failures = [], [], [], []
+    worker.step.connect(lambda *args: steps.append(args))
+    worker.reply.connect(replies.append)
+    worker.done.connect(results.append)
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert not failures and len(steps) == len(replies) == 6
+    assert len(payloads) == 7 and json.dumps(agents) == original
+    for i, (url, key, body) in enumerate(payloads):
+        seat = i % 2 + 1
+        assert url == f"https://seat{seat}.invalid/v1/chat/completions"
+        assert key == ("Bearer fake-seat-one" if seat == 1 else "Bearer fake-seat-two")
+        assert body["model"] == f"model{seat}" and body["max_tokens"] == 300
+        assert set(body) == {"model", "max_tokens", "messages", "stream"}
+        assert "不应注入的人设" not in str(body["messages"])
+    prompts = [body["messages"][-1]["content"] for _, _, body in payloads]
+    assert all("测试发言<" not in prompt for prompt in prompts[:2])
+    assert "测试发言<2>" in prompts[2] and "测试发言<1>" not in prompts[2]
+    assert "测试发言<1>" in prompts[3] and "测试发言<3>" not in prompts[3]
+    summary = prompts[-1]
+    assert "测试发言<1>" not in summary and "未送入总结的附件末尾" not in summary
+    assert all(f"测试发言<{i}>" in summary for i in range(3, 7))
+    assert all(s in summary for s in ("推荐方案", "未解决分歧", "待验证事项", "下一步"))
+    assert results[0]["host_name"] == agents[0]["name"]
+    assert results[0]["host_summary"] == "测试发言<7>"
+
+
+@pytest.mark.parametrize("cancel_on_step", [False, True])
+def test_expert_worker_stops_without_another_request(monkeypatch, cancel_on_step):
+    pytest.importorskip("PyQt6.QtCore")
+    import chat_provider as cp
+    import multi_agent_ui as ui
+
+    calls = []
+    worker = ui.DiscussWorker(_expert_agents(), "议题", expert=True)
+
+    def stream(*args, **kwargs):
+        calls.append(1)
+        worker.cancel()
+        yield "被打断的内容"
+
+    monkeypatch.setattr(cp, "stream_chat", stream)
+    if cancel_on_step:
+        worker.step.connect(lambda *_: worker.cancel())
+    results = []
+    worker.done.connect(results.append)
+    worker.run()
+    assert len(calls) == (0 if cancel_on_step else 1)
+    assert results[0]["stopped"] and "host_summary" not in results[0]
+    assert results[0]["rounds"][0]["replies"][0]["error"]
+
+
+def test_expert_worker_single_seat_failure_does_not_block_others(monkeypatch):
+    pytest.importorskip("PyQt6.QtCore")
+    import chat_provider as cp
+    import multi_agent_ui as ui
+
+    worker = ui.DiscussWorker(_expert_agents(), "议题", expert=True)
+    replies, results, calls = [], [], []
+
+    def stream(cfg, system, prompts, *, cancel):
+        calls.append(cfg["chat"]["model"])
+        if len(calls) == 1:
+            raise RuntimeError("模拟单席失败")
+        yield "其余请求成功"
+
+    monkeypatch.setattr(cp, "stream_chat", stream)
+    worker.reply.connect(replies.append)
+    worker.done.connect(results.append)
+    worker.run()
+    assert calls == ["model1", "model2", "model1", "model2", "model1"]
+    assert replies[0]["error_msg"] == "模拟单席失败"
+    assert results[0]["errors"] == 1
+    assert results[0]["host_summary"] == "其余请求成功"
+
+
+def test_expert_worker_keeps_1200_chars_but_host_context_is_sliced(monkeypatch):
+    pytest.importorskip("PyQt6.QtCore")
+    import chat_provider as cp
+    import multi_agent_ui as ui
+    from multi_agent_runtime import discuss
+
+    agents = _expert_agents()
+    text = "甲" * 400 + "长发言的后半段" + "乙" * 1000
+    worker = ui.DiscussWorker(agents, "议题", max_chars=1200, expert=True)
+    replies, results, prompts = [], [], []
+
+    def stream(cfg, system, messages, *, cancel):
+        prompts.append(messages[0]["content"])
+        yield text
+
+    monkeypatch.setattr(cp, "stream_chat", stream)
+    worker.reply.connect(replies.append)
+    worker.done.connect(results.append)
+    worker.run()
+    assert len(prompts) == 5
+    assert all(reply["text"] == text[:1200] for reply in replies)
+    assert all(reply["text"] == text[:1200] for reply in results[0]["transcript"])
+    assert text[:1200] in prompts[2] and text not in prompts[2]
+    assert prompts[-1].count("甲" * 400) == 4 and "长发言的后半段" not in prompts[-1]
+    ordinary = discuss("议题", agents, lambda _: text, max_chars=1200)
+    assert all(reply["text"] == text[:400] for reply in ordinary["transcript"])
+
+
+def _j(stance, conclusion, reason, challenge="", confidence=None):
+    obj = {"stance": stance, "conclusion": conclusion, "reason": reason}
+    if challenge:
+        obj["challenge"] = challenge
+    if confidence is not None:
+        obj["confidence"] = confidence
+    return json.dumps(obj, ensure_ascii=False)
+
+
+def _review_run(scripts, **kw):
+    """scripts: {席位索引: [每轮回复...]}；返回 (result, 调用记录)。"""
+    from multi_agent_runtime import discuss
+
+    agents = _expert_agents()
+    calls = []
+    counters = {0: 0, 1: 0}
+
+    def seat_runner(prompt, agent, round_no):
+        idx = agents.index(agent)
+        calls.append((idx, round_no, prompt))
+        value = scripts[idx][counters[idx]]
+        counters[idx] += 1
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    result = discuss("先做试点吗？", agents, lambda p: "总结建议：先试点",
+                     expert=True, expert_review=True, rounds=kw.pop("rounds", 2),
+                     seat_runner=seat_runner, summary_runner=lambda p: "总结建议：先试点",
+                     **kw)
+    return result, calls
+
+
+def test_expert_review_round_one_converged_is_not_ready():
+    ans = "先做小范围试点再推广"
+    r1 = _j("support", ans, "试点成本低且可回退")
+    result, calls = _review_run({0: [r1, r1], 1: [r1, r1]})
+    review = result["review"]
+    assert review["first_round_converged"] is True
+    assert review["ready_for_human_review"] is False and review["challenged"] is False
+    # 首轮收敛不能直接结束：反方必须在第二轮质询
+    assert max(rnd for _, rnd, _ in calls) >= 2
+
+
+def test_expert_review_devil_challenge_and_ready():
+    ans = "先做小范围试点再推广"
+    support = _j("support", ans, "试点成本低且可回退")
+    devil = _j("support", ans, "试点周期短可快速验证",
+               challenge="若试点用户样本过少，结论可能失真，需要至少 30 个样本验证")
+    result, _ = _review_run({0: [support, support], 1: [support, devil]})
+    review = result["review"]
+    assert review["challenged"] is True and review["devil"].startswith("2号席")
+    assert review["ready_for_human_review"] is True
+    assert result["converged"] is True
+
+
+def test_expert_review_devil_without_challenge_not_ready():
+    ans = "先做小范围试点再推广"
+    support = _j("support", ans, "试点成本低且可回退")
+    result, _ = _review_run({0: [support, support], 1: [support, support]})
+    review = result["review"]
+    assert review["challenged"] is False
+    assert review["ready_for_human_review"] is False
+    assert result["converged"] is False
+
+
+def test_expert_review_dissent_recorded_and_unparsable_not_support():
+    ans = "先做小范围试点再推广"
+    good = _j("support", ans, "试点成本低且可回退")
+    oppose = _j("oppose", "暂缓上线，先补风险评估", "合规风险尚未评估", confidence=0.8)
+    result, _ = _review_run({0: [good], 1: [oppose]}, rounds=1)
+    review = result["review"]
+    assert review["ready_for_human_review"] is False
+    assert any(d["stance"] == "oppose" for d in review["dissents"])
+    assert review["agrees"] == 1
+    # 非结构化文本：失败席，不假定支持
+    result2, _ = _review_run({0: [good], 1: ["我同意"]}, rounds=1)
+    assert result2["review"]["agrees"] == 0
+    assert result2["review"]["ready_for_human_review"] is False
+    assert result2["errors"] == 1
+
+
+def test_expert_review_seat_failure_stops_without_summary():
+    ans = "先做小范围试点再推广"
+    good = _j("support", ans, "试点成本低且可回退")
+    result, calls = _review_run({0: [good], 1: [RuntimeError("超时")]})
+    assert result["review"]["ready_for_human_review"] is False
+    assert result["reason"] == "partial_failure"
+    assert "host_summary" not in result
+    assert max(rnd for _, rnd, _ in calls) == 1
+
+
+def test_expert_review_anonymous_hides_seat_names_in_cross_round():
+    ans = "先做小范围试点再推广"
+    support = _j("support", ans, "试点成本低且可回退")
+    devil = _j("support", ans, "试点周期短可快速验证", challenge="样本过少会失真，需 30 个样本验证")
+    _, calls = _review_run({0: [support, support], 1: [support, devil]}, anonymous=True)
+    names = [a["name"] for a in _expert_agents()]
+    round2 = [prompt for _, rnd, prompt in calls if rnd == 2]
+    assert round2
+    for prompt in round2:
+        assert "答案 " in prompt
+        # 其他席的署名不得出现在交叉质询材料里（自己的身份提示除外）
+        assert not any(f"{name}：" in prompt or f"【{name}】" in prompt for name in names)
+    result, _ = _review_run({0: [support, support], 1: [support, devil]}, anonymous=True)
+    assert any(r["agent"] == names[0] for r in result["rounds"][0]["replies"])
+
+
+def test_expert_review_stop_before_summary():
+    from multi_agent_runtime import discuss
+
+    agents = _expert_agents()
+    ans = "先做小范围试点再推广"
+    support = _j("support", ans, "试点成本低且可回退")
+    state = {"n": 0}
+
+    def seat_runner(prompt, agent, round_no):
+        state["n"] += 1
+        return support
+
+    summaries = []
+    result = discuss("议题", agents, lambda p: "x", expert=True, expert_review=True,
+                     rounds=2, seat_runner=seat_runner,
+                     summary_runner=lambda p: summaries.append(p) or "s",
+                     should_stop=lambda: state["n"] >= 1)
+    assert result["stopped"] is True and not summaries
+    assert result["review"]["ready_for_human_review"] is False
+
+
+def test_history_expert_v2_fields_and_legacy_compat(tmp_path):
+    review = {"ready_for_human_review": True, "devil": "2号席", "challenged": True,
+              "agrees": 2, "hollow": False, "first_round_converged": True,
+              "dissents": [{"agent": "a", "round": 1, "stance": "reserve", "reason": "r"}],
+              "secret": "sk-xxx"}
+    base = dict(question="q", participants=[{"name": "a", "seat": 1}])
+    rec = mh.build_session({"rounds": [{"round": 1, "replies": [{"agent": "a", "text": "t"}]}]},
+                           meeting_type="expert", anonymous=True, review=review,
+                           confirmed=True, **base)
+    saved = mh.save_session(rec, tmp_path, meeting_type="expert", strict=True)
+    assert saved["anonymous"] is True and saved["confirmed"] is True
+    assert "secret" not in saved["review"] and saved["review"]["dissents"][0]["stance"] == "reserve"
+    loaded = mh.load_sessions(tmp_path, meeting_type="expert")[0]
+    assert loaded["confirmed"] is True and loaded["review"]["agrees"] == 2
+    # 未就绪的回执不能保持已确认
+    rec2 = mh.build_session({"rounds": [{"round": 1, "replies": [{"agent": "a", "text": "t"}]}]},
+                            meeting_type="expert", review={"ready_for_human_review": False},
+                            confirmed=True, **base)
+    assert mh.save_session(rec2, tmp_path, meeting_type="expert")["confirmed"] is False
+    # 旧记录（无 V2 字段）不自动视为已确认；桌宠记录不带 V2 字段
+    legacy = {"question": "q", "rounds_data": [{"round": 1, "replies": [{"agent": "a", "text": "t"}]}]}
+    assert mh._clean_session(legacy, meeting_type="expert")["confirmed"] is False
+    assert "review" not in mh._clean_session(legacy, meeting_type="pet")
+
+
+def test_history_strict_write_failure_raises(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    rec = mh.build_session({"rounds": [{"round": 1, "replies": [{"agent": "a", "text": "t"}]}]},
+                           question="q", participants=[], meeting_type="expert")
+    with pytest.raises(OSError):
+        mh.save_session(rec, blocker / "sub", meeting_type="expert", strict=True)
+    assert mh.save_session(rec, blocker / "sub", meeting_type="expert") is not None
+
+
+def test_expert_worker_search_only_feeds_host_summary(monkeypatch):
+    """主持席联网：只拼进主持总结提示，不发给其他席位，不勾选就不检索。"""
+    from PyQt6.QtCore import QCoreApplication
+
+    QCoreApplication.instance() or QCoreApplication([])
+    import chat_contract
+    import multi_agent_ui
+    import web_search
+
+    agents = [{"name": "1 号席 · 主持", "cfg": {}, "task": "chat"},
+              {"name": "2 号席 · 反方", "cfg": {}, "task": "chat"}]
+    monkeypatch.setattr(chat_contract, "load_agent_config", lambda: {"web_search": {}})
+    monkeypatch.setattr(web_search, "ready", lambda cfg: True)
+    calls = []
+    monkeypatch.setattr(
+        web_search, "research",
+        lambda cfg, q, **kw: calls.append((q, kw)) or
+        "[联网资料] 来源：https://example.com")
+    prompts = []
+
+    def fake_stream(cfg, sys_msg, msgs, **kw):
+        prompts.append(msgs[-1]["content"])
+        yield "主持总结"
+
+    def fake_discuss(question, parsed, runner, **kw):
+        assert runner is None
+        return {"ok": True, "rounds": [],
+                "host_summary": kw["summary_runner"]("总结提示"), "review": {}}
+
+    worker = multi_agent_ui.DiscussWorker(
+        agents, "议题", rounds=1, expert=True, expert_review=True,
+        web_search=True, search_query="检索议题")
+    monkeypatch.setattr(worker, "_agent_cfg", lambda agent: {"chat": {}})
+    result = worker._run_expert(fake_discuss, fake_stream, lambda *a, **k: None)
+    assert result["host_summary"] == "主持总结"
+    assert len(calls) == 1 and calls[0][0] == "检索议题"
+    assert len(prompts) == 1
+    assert prompts[0].startswith("[联网资料]")
+    assert prompts[0].endswith("总结提示")
+
+    worker2 = multi_agent_ui.DiscussWorker(
+        agents, "议题", rounds=1, expert=True, expert_review=True,
+        web_search=False, search_query="检索议题")
+    monkeypatch.setattr(worker2, "_agent_cfg", lambda agent: {"chat": {}})
+    prompts.clear()
+    calls.clear()
+    worker2._run_expert(fake_discuss, fake_stream, lambda *a, **k: None)
+    assert calls == [] and prompts == ["总结提示"]
+
+
+def test_expert_worker_search_skipped_when_not_ready(monkeypatch):
+    """本机没配搜索时即使勾选也不发检索、不拼资料。"""
+    from PyQt6.QtCore import QCoreApplication
+
+    QCoreApplication.instance() or QCoreApplication([])
+    import chat_contract
+    import multi_agent_ui
+    import web_search
+
+    monkeypatch.setattr(chat_contract, "load_agent_config", lambda: {})
+    monkeypatch.setattr(web_search, "ready", lambda cfg: False)
+    called = []
+    monkeypatch.setattr(web_search, "research", lambda *a, **k: called.append(1) or "x")
+    worker = multi_agent_ui.DiscussWorker(
+        [{"name": "1 号席 · 主持", "cfg": {}, "task": "chat"}],
+        "议题", rounds=1, expert=True, expert_review=True,
+        web_search=True, search_query="议题")
+    monkeypatch.setattr(worker, "_agent_cfg", lambda agent: {"chat": {}})
+    assert worker._expert_search_block() == ""
+    assert called == []

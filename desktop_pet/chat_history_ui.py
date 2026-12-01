@@ -36,7 +36,7 @@ def _display(key: str) -> str:
 class ChatHistoryWindow(QWidget):
     """选桌宠 → 看时间线；勾选删除部分轮次，或清空当前桌宠。"""
 
-    def __init__(self, parent, skus=None, current: str = ""):
+    def __init__(self, parent, skus=None, current: str = "", labels=None):
         super().__init__(parent)
         self.setWindowFlag(Qt.WindowType.Window, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -124,11 +124,12 @@ class ChatHistoryWindow(QWidget):
         root.addLayout(foot)
 
         self._extra_skus = [str(s) for s in (skus or []) if str(s)]
+        self._labels = {str(k): str(v) for k, v in (labels or {}).items()}
         self._fill_skus(current)
 
     # ---------------------------------------------------------------- 数据
     def _current_key(self) -> str:
-        """下拉里显示「sku / stem」，真正落盘用 itemData 里的完整键。"""
+        """下拉显示人设名，真正落盘用 itemData 里的完整键。"""
         data = self.cb_sku.currentData()
         return str(data if data is not None else self.cb_sku.currentText()).strip()
 
@@ -138,7 +139,7 @@ class ChatHistoryWindow(QWidget):
         self.cb_sku.blockSignals(True)
         self.cb_sku.clear()
         for name in names:
-            self.cb_sku.addItem(_display(name), name)
+            self.cb_sku.addItem(self._labels.get(name) or _display(name), name)
         index = self.cb_sku.findData(keep) if keep else -1
         if index >= 0:
             self.cb_sku.setCurrentIndex(index)
@@ -191,6 +192,9 @@ class ChatHistoryWindow(QWidget):
         total = len(getattr(self, "_turns", []))
         if not sku:
             self.status.setText("还没有可查看的桌宠。")
+        elif total == 0:
+            self.status.setText(
+                f"{_display(sku)}：还没有聊天记录；开启 AI 对话后说一句才会写入。")
         elif keyword:
             self.status.setText(
                 f"{_display(sku)}：匹配 {shown} / {total} 轮；"

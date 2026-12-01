@@ -40,8 +40,12 @@ _DEFAULT_CHAT = {
     "key_env": "DESKTOP_PET_API_KEY",
     "thinking": False,
     "search": False,      # 服务端联网搜索参数，默认关；按 provider 声明字段
+    "web_search": False,  # 应用侧联网检索（先搜再喂），默认关；需 web_search 配置
+    "search_mode": "tool",  # tool=模型自主调用搜索（默认）；inject=每次先搜再喂
+    "allow_launch": False,  # 对话能否调用 launch:* 动作（默认关，避免聊天代开程序）
+    "voice": False,       # AI 回复朗读；需先在桌宠空间选好音色，默认关
     "timeout_ms": 8000,
-    "max_tokens": 120,
+    "max_tokens": 512,
     "history": 10,
     "json_mode": "object",
     "retry": 0,           # 失败重试次数（默认关）；已吐字不再重试
@@ -215,13 +219,13 @@ def partial_text(raw: str) -> str:
 
 
 def bubble_chars(cfg: dict) -> int:
-    """气泡最多显示多少字；默认 120，限制在 10–400。"""
+    """气泡最多显示多少字；默认 240（约 11 行），限制在 10–400。"""
     chat = cfg.get("chat") if isinstance(cfg, dict) else None
     chat = chat if isinstance(chat, dict) else {}
     try:
-        n = int(chat.get("bubble_chars") or 120)
+        n = int(chat.get("bubble_chars") or 240)
     except (TypeError, ValueError):
-        n = 120
+        n = 240
     return max(10, min(400, n))
 
 
@@ -331,7 +335,7 @@ def load_agent_config(path=None) -> dict:
     cfg = {"chat": dict(_DEFAULT_CHAT), "provider": "", "profiles": {},
            "skus": {}, "agent": {}, "voice": {}, "cloud": {},
            "multi_agent": {}, "weights": {}, "routing": {}, "mcp": {},
-           "persona": {}}
+           "persona": {}, "web_search": {}, "entertainment": {}}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -349,7 +353,8 @@ def load_agent_config(path=None) -> dict:
         if isinstance(data.get(key), str):
             cfg[key] = data[key]
     for key in ("profiles", "skus", "agent", "voice", "cloud",
-                "multi_agent", "weights", "routing", "mcp", "persona"):
+                "multi_agent", "weights", "routing", "mcp", "persona",
+                "web_search", "entertainment"):
         if isinstance(data.get(key), dict):
             cfg[key] = data[key]
     return cfg
@@ -584,6 +589,10 @@ def apply_pet_chat_profile(sku: str, stem: str, entry: dict, path=None) -> dict:
     # 联网搜索开关同理
     if prev.get("search") is not None:
         chat["search"] = prev["search"]
+    if prev.get("web_search") is not None:
+        chat["web_search"] = prev["web_search"]
+    if prev.get("search_mode"):
+        chat["search_mode"] = prev["search_mode"]
     if not chat["base_url"] or not chat["model"]:
         raise ValueError("配置缺少 base_url 或 model")
     own["chat"] = chat
@@ -669,6 +678,55 @@ def write_pet_search(sku: str, stem: str, value, path=None) -> dict:
     own = dict(own) if isinstance(own, dict) else {}
     chat = dict(own.get("chat")) if isinstance(own.get("chat"), dict) else {}
     chat["search"] = value
+    own["chat"] = chat
+    pets[stem] = own
+    slot["pets"] = pets
+    skus[sku] = slot
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def write_pet_web_search(sku: str, stem: str, value, path=None) -> dict:
+    """只改这只桌宠的本地联网检索开关（应用侧先搜再喂）。
+
+    与 ``write_pet_search``（服务端字段）是两个独立开关；``False`` 同样
+    写成显式关闭，方便覆盖全局 ``chat.web_search``。
+    """
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    chat = dict(own.get("chat")) if isinstance(own.get("chat"), dict) else {}
+    chat["web_search"] = bool(value)
+    own["chat"] = chat
+    pets[stem] = own
+    slot["pets"] = pets
+    skus[sku] = slot
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def write_pet_search_mode(sku: str, stem: str, mode: str, path=None) -> dict:
+    """只改这只桌宠的联网模式：``inject``（先搜再喂）或 ``tool``（自主调用）。"""
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    value = "tool" if str(mode or "").strip().lower() == "tool" else "inject"
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    chat = dict(own.get("chat")) if isinstance(own.get("chat"), dict) else {}
+    chat["search_mode"] = value
     own["chat"] = chat
     pets[stem] = own
     slot["pets"] = pets

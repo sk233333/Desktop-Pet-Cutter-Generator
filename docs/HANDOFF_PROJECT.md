@@ -12,9 +12,8 @@
 
 当前仓库是“已发布基线 + 一批未审本地功能”的混合状态：
 
-- `origin/main = HEAD = 1cfa1d7`，7 条 tag 未动；
-- 工作树有约 40 项未提交改动，含新功能、新测试、文档订正；
-- 本地 `pytest -q` = **561 passed**，但其中 28 条 FEAT 属于**未审批次**，不得计入任何“已完成”档；
+- `origin/main = HEAD = ea591d4`，8 条 tag；R0 发布点与本地未提交批次详见 [HANDOFF_NEW_CHAT.md](HANDOFF_NEW_CHAT.md)。
+- 以下 §2 保留 2026-11-25 的历史快照，不是当前工作树结果。
 - **没有用户明确授权，不要 commit、不要 push、不要改保护文件。** 只读核查随时可做：
   `git status` / `git log` / `git diff` / `pytest -q` / 保护文件哈希校验都不受此限。
 
@@ -45,7 +44,7 @@
 
 ---
 
-## 2. 当前基线（2026-11-25 实测）
+## 2. R0 之前的历史基线（2026-11-25 实测）
 
 | 项 | 值 |
 |---|---|
@@ -122,14 +121,15 @@ MPLBACKEND=Agg /tmp/petvenv/bin/python -m pytest -q
 |---|---|---|
 | `chat.enabled` | `false` | 关闭时 `stream_chat` 直接抛错，零网络 |
 | `chat.key_env` | `DESKTOP_PET_API_KEY` | 不写 key 本身 |
-| `chat.keyring` | `false` | 只读系统钥匙串；**写入未实现**（TIER1-01） |
+| `chat.keyring` | `false` | 只读系统钥匙串；**写入未实现**（TIER1-01）；面板开关已移除，手改仍生效 |
 | `chat.retry` | `0` | 已吐字不重试 |
 | `chat.usage_log` | `false` | 用量为**估算** |
-| `routing.enabled` | `false` | chat / vision / reasoning 三任务路由 |
+| `chat.search` | `false` | 第五个独立开关；不与 `chat.enabled` 合并，关闭时请求体不带搜索字段 |
+| `routing.enabled` | `false` | chat / vision / reasoning 三任务路由；面板开关已移除（缺任务配置 UI） |
 | `agent.enabled` | `false` | L2 循环；`max_steps > 1` 才进运行时 |
 | `multi_agent.enabled` | `false` | 多 Agent 扇出，串行 |
 | `cloud.enabled` / `consent` | `false` | 只发事件，不自动执行、不回传 |
-| `voice.enabled` | `false` | 外部命令 TTS/ASR |
+| `voice.enabled` | `false` | 外部命令 TTS/ASR；面板开关已移除（无命令配置入口） |
 | `mcp.allow_ask` | `false` | 与 `chat.enabled` 同时为真才开放 `ask_pet` |
 | `weights.sam2` / `grounding_dino` | `""` | 用户自备路径，不下载、不进仓 |
 
@@ -145,7 +145,7 @@ SKU 级覆盖：`skus.<sku>.name / persona / style / emotion_allow / action_allo
 2. **保护文件零 diff**：`anim.py`、`arbiter.py`、`manifest_io.py`、`manifest.schema.json`、`effect_table.json`、`expr_state.py`、`.github/workflows/`。
    断言基线是 `tests/test_sway_fields.py::_PROTECTED_SHA256`（**SHA256**）；`c14c92c…` 是 git blob SHA-1，不是断言哈希。改动需单独授权。
 3. **写盘闸门**：仓库内素材 / manifest 必须走 `upgrade_core.commit_changes()`；新建期源图走 `_save_source()` 例外；用户层数据（memory / usage / chat_history / model_profiles）各自 tmp + `os.replace`、0600，memory / chat_history 按桌宠（`<sku>--<stem>`）隔离。
-4. **默认零网络**：AI、MCP、云办公、语音、开会、用量全部默认关。
+4. **默认零网络**：AI、MCP、云办公、语音、开会、用量全部默认关；`chat.search` 是第五个独立开关，默认 `false`，不得与 `chat.enabled` 合并。
 5. **不打包权重**：SAM2 / GroundingDINO 只解析用户自备路径。
 6. **表情边界**：`joy/sleepy/angry/sad/shy` 是覆盖层键，不注册新 STATES；缺覆盖层图时按 `OVERLAY_FALLBACK` 降级到基态（joy/shy→smile、sleepy/sad→half、angry→surprise），AI 可选项仍走 `derive_allowed()`；时间轴「半眼」列只写 manifest `half`，不新增状态；AI 表情默认不画嘴角弧。
 7. **MCP 边界**：一进程一只宠；`ask_pet` 阻塞 stdio、只读问答、写聊天记录与用量。
@@ -155,6 +155,11 @@ SKU 级覆盖：`skus.<sku>.name / persona / style / emotion_allow / action_allo
    push 前必须单独复核这条安全边界，**不能当成 v0.2.2 五工具授权的延展**。
 8. **动作执行**：永远 argv 列表 + 白名单 id，不拼 shell。
 9. **渲染约定**：固定世界（缩放只改镜头）；`build_gaze_geos` / `gaze_frame` 只可渐进接管；`opaque()` cover 只铺真眼并集；`idle_ms` 不短于 2.5s。
+10. **记忆治理边界**：`memory_ui.py` 只经 `memory_store.py` 查看 / 编辑 / 删除 / 清空同一份 0600 文件；写入仍只由「记住…」或治理窗口的显式操作触发，不新增状态源、不碰 manifest / arbiter。入口：桌宠空间卡片「AI → 记忆…」与桌宠右键「长期记忆…」。
+11. **文档阅读边界**：`doc_reader.py` 只读用户手动点选的单个本地文件（`.txt/.md/.json/.csv/.py/.docx` 等，不含 PDF / 旧 `.doc`），不联网、不写盘、不缓存，正文截断到 6000 字；会议窗口只把文本拼进当次问题，不写会议历史、不改状态源。正文会随提问发送给已配置的模型接口。
+12. **会议联网边界**：会议窗口的「联网」只对 `chat_provider.SEARCH_HOSTS`（目前仅腾讯 TokenHub）写 `web_search_options.enable`，其余接口跳过、不硬塞字段；TokenHub 还需控制台开通插件才会真搜。开关默认关，且不改全局 `chat.search`。提示词始终带「实时信息无来源就说不知道」，防止拿气候常识冒充预报。
+
+**发布口径**：R0 起按**批次制**发布（每批 feat + test 同 commit，docs 单独一批），不是早先的 feat / test / docs 三段制；annotated tag 的对象 id 与它指向的 commit 分开记，不得混用。
 
 ---
 

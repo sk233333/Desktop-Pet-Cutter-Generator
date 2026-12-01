@@ -34,13 +34,30 @@ def _endpoint(base_url: str) -> str:
 def _thinking_disabled(profile: dict, base_url: str) -> bool:
     """``chat.thinking=false`` 时是否发送 ``thinking:{type:disabled}``。
 
-    只对声明支持的 profile 或已知需要该字段的服务（LongCat）发送，
-    避免向通用 OpenAI 兼容服务强塞私有字段。
+    只对声明支持的 profile 或已知需要该字段的服务（LongCat、腾讯 TokenHub、
+    阿里云百炼工作空间端点）发送，避免向通用 OpenAI 兼容服务强塞私有字段。
     """
     if str(profile.get("thinking") or "").strip().lower() == "disabled":
         return True
     host = (urllib.parse.urlparse(base_url).hostname or "").lower()
-    return host == "api.longcat.chat" or host.endswith(".longcat.chat")
+    return (host == "api.longcat.chat" or host.endswith(".longcat.chat")
+            or host == "tokenhub.tencentmaas.com"
+            or host.endswith(".tencentmaas.com")
+            or host == "maas.aliyuncs.com"
+            or host.endswith(".maas.aliyuncs.com"))
+
+
+# 已知接受联网搜索的接口主机；不在表内的一律不发字段（LongCat 的
+# Chat API 没有搜索参数，阿里云百炼的 deepseek 也不接受）。
+SEARCH_HOSTS = ("tencentmaas.com",)
+
+
+def search_host_supported(base_url: str) -> bool:
+    """该 base_url 是否属于已知支持联网搜索的服务。"""
+    host = urllib.parse.urlsplit(str(base_url or "")).hostname or ""
+    host = host.lower()
+    return any(host == item or host.endswith("." + item)
+               for item in SEARCH_HOSTS)
 
 
 def _search_spec(chat: dict, override: dict, profile: dict):
@@ -48,8 +65,8 @@ def _search_spec(chat: dict, override: dict, profile: dict):
 
     ``chat.search``（或单只桌宠的 ``chat.search`` 覆盖）默认 false。
     可为 bool，也可为 ``{"field": "...", "value": ...}``；profile 里声明
-    ``search`` 时优先用 profile 的字段名/取值，兼容各厂商不同命名
-    （腾讯/阿里系多为 ``enable_search``，OpenAI 系为 ``web_search_options``）。
+    ``search`` 时优先用 profile 的字段名/取值，兼容各厂商不同命名。
+    腾讯 TokenHub 用 ``web_search_options.enable``；其余未知主机不发字段。
     """
     raw = override.get("search", chat.get("search"))
     if raw is None or raw is False:
@@ -63,6 +80,10 @@ def _search_spec(chat: dict, override: dict, profile: dict):
             field = str(spec.get("field") or "").strip()
             if field:
                 return field, spec.get("value", True)
+        base = str(override.get("base_url") or chat.get("base_url") or "")
+        if search_host_supported(base):
+            return "web_search_options", {"enable": True}
+        # 其他服务保持旧的通用字段；是否真的支持由用户 / profile 决定。
         return "enable_search", True
     return None
 
@@ -83,6 +104,20 @@ def search_enabled(cfg: dict, *, sku: str = "", stem: str = "",
                    or cfg.get("provider") or "")
     profile = profiles.get(provider) or {}
     return _search_spec(chat, override, profile) is not None
+
+
+def _reasoning_of(obj: dict) -> str:
+    """推理模型的 ``reasoning_content``；只用于识别「正文被推理占满」。"""
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    ch = choices[0] if isinstance(choices[0], dict) else {}
+    for holder in (ch.get("delta"), ch.get("message")):
+        if isinstance(holder, dict):
+            piece = holder.get("reasoning_content")
+            if isinstance(piece, str) and piece:
+                return piece
+    return ""
 
 
 def _content_of(obj: dict) -> str:
@@ -228,7 +263,7 @@ def stream_chat(cfg: dict, sys_msg: str, messages: list[dict], *,
         raise ValueError(f"暂不支持的 provider surface：{surface}")
 
     key_env = str(override.get("key_env") or chat.get("key_env")
-                  or "DESKTOP_PET_API_KEY")
+                  or ("" if chat.get("profile_key_only") else "DESKTOP_PET_API_KEY"))
     key_chat = dict(chat, key_env=key_env)
     for field in ("key_file", "keyring"):
         if override.get(field):
@@ -300,10 +335,15 @@ def stream_chat(cfg: dict, sys_msg: str, messages: list[dict], *,
                 return
 
             acc = ""
+            got = False
+            saw_reasoning = False
             for obj in _iter_sse(resp, cancel):
                 piece = _content_of(obj)
                 if not piece:
+                    if _reasoning_of(obj):
+                        saw_reasoning = True
                     continue
+                got = True
                 if stream_mode == "cumulative":
                     full = piece
                     if full == acc:
@@ -311,9 +351,140 @@ def stream_chat(cfg: dict, sys_msg: str, messages: list[dict], *,
                     piece = full[len(acc):] if full.startswith(acc) else full
                     acc = full
                 yield piece
+            if not got and saw_reasoning:
+                raise RuntimeError(
+                    "模型只输出了推理内容，正文被 token 上限截断；"
+                    "请调大这只桌宠的 token 上限，或为该服务关闭推理")
         finally:
             if cancel is not None:
                 cancel.unbind()
+
+
+SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": ("搜索实时网页。只在需要天气、新闻、股价、价格等会变化的信息，"
+                        "或对事实没有把握时调用；最多调用一次。"),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "搜索关键词"},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+
+def _tool_calls_of(obj: dict) -> list[dict]:
+    """把 OpenAI 风格的 ``tool_calls`` 收成 ``{id, name, arguments}``。"""
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return []
+    ch = choices[0] if isinstance(choices[0], dict) else {}
+    msg = ch.get("message") if isinstance(ch.get("message"), dict) else {}
+    out = []
+    for call in msg.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+        name = str(fn.get("name") or "").strip()
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {}
+        out.append({
+            "id": str(call.get("id") or ""),
+            "name": name,
+            "arguments": args if isinstance(args, dict) else {},
+        })
+    return out
+
+
+def complete_once(cfg: dict, sys_msg: str, messages: list[dict], *,
+                  sku: str = "", stem: str = "", task: str = "chat",
+                  tools: list | None = None) -> dict:
+    """非流式发一次请求，用于「模型自主决定是否搜索」的判断轮。
+
+    返回 ``{"content": str, "tool_calls": [...], "usage": {...}}``。
+    与 ``stream_chat`` 共用同一套接口 / key / profile 解析，但**不**发
+    ``response_format`` 和搜索字段：这一轮只判断要不要调工具。
+    """
+    chat = cfg.get("chat") if isinstance(cfg, dict) else None
+    chat = chat if isinstance(chat, dict) else {}
+    if not chat.get("enabled"):
+        raise RuntimeError("chat.enabled=false，不发起网络请求")
+    try:
+        from .chat_contract import pet_chat_override
+    except ImportError:
+        from chat_contract import pet_chat_override
+    override = pet_chat_override(cfg, sku, stem)
+    base_url = str(override.get("base_url") or chat.get("base_url") or "").strip()
+    route = resolve_route(cfg, task)
+    model = str(override.get("model") or route.get("model") or "").strip()
+    if not base_url or not model:
+        raise RuntimeError("agent.json 缺少 base_url 或 model")
+
+    profiles = cfg.get("profiles") if isinstance(cfg.get("profiles"), dict) else {}
+    provider_name = str(override.get("provider") or route.get("provider")
+                        or cfg.get("provider") or "")
+    profile = profiles.get(provider_name) or {}
+    profile = profile if isinstance(profile, dict) else {}
+
+    key_env = str(override.get("key_env") or chat.get("key_env")
+                  or ("" if chat.get("profile_key_only") else "DESKTOP_PET_API_KEY"))
+    key_chat = dict(chat, key_env=key_env)
+    for field in ("key_file", "keyring"):
+        if override.get(field):
+            key_chat[field] = override[field]
+    key_cfg = cfg
+    if key_chat != chat:
+        key_cfg = dict(cfg)
+        key_cfg["chat"] = key_chat
+    key = resolve_key(key_cfg)
+    auth = str(profile.get("auth") or "bearer")
+    if auth == "bearer" and not key:
+        raise RuntimeError(f"环境变量 {key_env} 未设置")
+
+    body = {
+        "model": model,
+        "messages": [{"role": "system", "content": sys_msg}] + list(messages),
+        "stream": False,
+    }
+    max_tokens = override.get("max_tokens")
+    if not isinstance(max_tokens, int) or max_tokens <= 0:
+        max_tokens = chat.get("max_tokens")
+    if isinstance(max_tokens, int) and max_tokens > 0:
+        body["max_tokens"] = max_tokens
+    if chat.get("thinking") is False and _thinking_disabled(profile, base_url):
+        body["thinking"] = {"type": "disabled"}
+    if tools:
+        body["tools"] = list(tools)
+        body["tool_choice"] = "auto"
+
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json"}
+    if auth == "bearer":
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(
+        _endpoint(base_url),
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    timeout = max(0.1, float(chat.get("timeout_ms") or 8000) / 1000.0)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    if not isinstance(data, dict):
+        raise RuntimeError("接口返回格式异常")
+    return {
+        "content": _content_of(data),
+        "tool_calls": _tool_calls_of(data),
+        "usage": data.get("usage") if isinstance(data.get("usage"), dict) else {},
+    }
 
 
 def _probe_error(exc: Exception) -> str:

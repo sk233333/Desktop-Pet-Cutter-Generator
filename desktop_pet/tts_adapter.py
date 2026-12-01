@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""抽象韵律符 → 纯文本 / 风格指令 / SSML，以及 Qwen3-TTS 播放器。
+
+闭集只有四种控制符：``[oral_0..2]``、``[pause_0..3]``、``[laugh]``、
+``[mark]``。未知控制符一律静默丢弃，不抛异常、不联网、不写盘。
+本模块零 Qt；Qwen3-TTS 在隔离 venv 里以常驻子进程运行，主进程只发 JSON。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+ORAL_LEVELS = {0: "中性", 1: "稍口语", 2: "很口语"}
+PAUSE_MS = {0: 0, 1: 120, 2: 250, 3: 400}
+FORMATS = ("ssml", "style", "plain")
+
+# 密度上限：每 100 字最多 3 个 oral、1 个 laugh；超出静默丢弃
+MAX_ORAL_PER_100 = 3
+MAX_LAUGH_PER_100 = 1
+
+TAG_RE = re.compile(r"\[(oral_[0-2]|pause_[0-3]|laugh|mark)\]")
+ANY_TAG_RE = re.compile(r"\[[A-Za-z][A-Za-z0-9_]{0,20}\]")
+SENTENCE_RE = re.compile(r"[^。！？!?；;\n]*[。！？!?；;\n]?")
+
+
+def strip_tags(text: str) -> str:
+    """去掉所有方括号控制符，保留正文。"""
+    return ANY_TAG_RE.sub("", text or "").strip()
+
+
+def parse_tags(text: str) -> tuple[str, list[dict]]:
+    """把文本拆成「纯正文 + 事件列表」；未知控制符直接丢弃。"""
+    plain_parts: list[str] = []
+    events: list[dict] = []
+    position = 0
+    for match in TAG_RE.finditer(text or ""):
+        plain_parts.append(text[position:match.start()])
+        position = match.end()
+        tag = match.group(1)
+        if tag.startswith("oral_"):
+            events.append({"kind": "oral", "value": int(tag[-1])})
+        elif tag.startswith("pause_"):
+            events.append({"kind": "pause", "value": int(tag[-1])})
+        elif tag == "laugh":
+            events.append({"kind": "laugh", "value": 1})
+        else:
+            events.append({"kind": "mark", "value": 0})
+    tail = ANY_TAG_RE.sub("", (text or "")[position:])
+    plain_parts.append(tail)
+    return "".join(plain_parts).strip(), events
+
+
+def _density_ok(text: str, events: list[dict]) -> list[dict]:
+    """按每 100 字上限裁剪事件，保持原顺序。"""
+    units = max(1, len(text or "")) / 100.0
+    oral_cap = max(1, int(MAX_ORAL_PER_100 * units))
+    laugh_cap = max(1, int(MAX_LAUGH_PER_100 * units))
+    kept: list[dict] = []
+    oral = laugh = 0
+    for event in events:
+        if event["kind"] == "oral":
+            oral += 1
+            if oral > oral_cap:
+                continue
+        elif event["kind"] == "laugh":
+            laugh += 1
+            if laugh > laugh_cap:
+                continue
+        kept.append(event)
+    return kept
+
+
+def _rate_text(card: dict) -> tuple[float, float]:
+    prosody = card.get("prosody") if isinstance(card, dict) else None
+    prosody = prosody if isinstance(prosody, dict) else {}
+    rate = prosody.get("rate")
+    pitch = prosody.get("pitch")
+    rate = float(rate) if isinstance(rate, (int, float)) else 1.0
+    pitch = float(pitch) if isinstance(pitch, (int, float)) else 0.0
+    return rate, pitch
+
+
+def _pitch_st(pitch: float) -> str:
+    value = round(pitch)
+    return f"{value:+d}st" if value else "0st"
+
+
+def to_ssml(text: str, card: dict | None = None) -> str:
+    """映射到 W3C SSML：voice + prosody + break + mark。"""
+    card = card if isinstance(card, dict) else {}
+    plain, events = parse_tags(text)
+    events = _density_ok(plain, events)
+    rate, pitch = _rate_text(card)
+    body: list[str] = []
+    cursor = 0
+    mark_no = 0
+    for match in TAG_RE.finditer(text or ""):
+        chunk = (text or "")[cursor:match.start()]
+        body.append(escape(ANY_TAG_RE.sub("", chunk)))
+        cursor = match.end()
+        tag = match.group(1)
+        if tag.startswith("pause_"):
+            ms = PAUSE_MS[int(tag[-1])]
+            if ms:
+                body.append(f'<break time="{ms}ms"/>')
+        elif tag == "mark":
+            mark_no += 1
+            body.append(f'<mark name="m{mark_no}"/>')
+    body.append(escape(ANY_TAG_RE.sub("", (text or "")[cursor:])))
+    speaker = escape(str(card.get("speaker_id") or "default"))
+    gender = escape(str(card.get("gender") or "neutral"))
+    return (
+        '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
+        'xml:lang="zh-CN">'
+        f'<voice name="{speaker}" gender="{gender}">'
+        f'<prosody rate="{rate:g}" pitch="{_pitch_st(pitch)}" volume="+0dB">'
+        + "".join(body) +
+        "</prosody></voice></speak>"
+    )
+
+
+def to_style(text: str, card: dict | None = None) -> str:
+    """给只接受自然语言风格指令的 provider；不含 SSML。"""
+    card = card if isinstance(card, dict) else {}
+    plain, events = parse_tags(text)
+    events = _density_ok(plain, events)
+    lines = [strip_tags(text)]
+    prompt = str(card.get("voice_prompt") or "").strip()
+    if prompt:
+        lines.append(f"音色：{prompt}")
+    oral = max((e["value"] for e in events if e["kind"] == "oral"), default=0)
+    if oral:
+        lines.append(f"口语化：{ORAL_LEVELS.get(oral, '中性')}")
+    pauses = [PAUSE_MS[e["value"]] for e in events if e["kind"] == "pause"]
+    pauses = [ms for ms in pauses if ms]
+    if pauses:
+        lines.append("句内停顿：" + "、".join(f"{ms}ms" for ms in pauses))
+    if any(e["kind"] == "laugh" for e in events):
+        lines.append("允许一次很轻的笑声，不要夸张")
+    return "\n".join(lines)
+
+
+def to_plain(text: str) -> str:
+    """纯文本回退：去掉全部控制符与标记。"""
+    return strip_tags(text)
+
+
+def render(text: str, card: dict | None = None, fmt: str = "plain") -> dict:
+    """按 provider 能力渲染；不支持/未知格式静默回退 plain。"""
+    choice = fmt if fmt in FORMATS else "plain"
+    if choice == "ssml":
+        return {"format": "ssml", "text": to_ssml(text, card)}
+    if choice == "style":
+        return {"format": "style", "text": to_style(text, card)}
+    return {"format": "plain", "text": to_plain(text)}
+
+
+def format_for_engine(engine: str) -> str:
+    """按引擎能力选格式；Qwen3-TTS 吃纯文本，云 TTS 吃风格指令。"""
+    value = str(engine or "").strip().lower()
+    if value in ("qwen3tts", "qwen", "espeak"):
+        return "plain"
+    if value == "cloud":
+        return "style"
+    return "plain"
+
+
+def render_for_card(text: str, card: dict | None = None) -> dict:
+    """按音档 ``engine`` 自动选 SSML / 风格指令 / 纯文本。"""
+    card = card if isinstance(card, dict) else {}
+    return render(text, card, format_for_engine(engine_name(card)))
+
+
+def engine_name(card: dict | None) -> str:
+    card = card if isinstance(card, dict) else {}
+    return str(card.get("engine") or "qwen3tts")
+
+
+# ------------------------------------------------------------------
+# Qwen3-TTS：隔离 venv + 常驻子进程
+# ------------------------------------------------------------------
+def _data_home() -> Path:
+    return Path(os.environ.get("DESKTOP_PET_DATA",
+                               Path.home() / ".local" / "share" / "desktop_pet"))
+
+
+def venv_python() -> Path:
+    return Path(os.environ.get(
+        "DESKTOP_PET_QWEN_TTS_VENV",
+        _data_home() / "qwen3tts-venv")).expanduser() / "bin" / "python"
+
+
+def worker_script() -> Path:
+    return Path(__file__).resolve().parent / "qwen_tts_worker.py"
+
+
+def models_root() -> Path:
+    return Path(os.environ.get(
+        "DESKTOP_PET_QWEN_TTS_MODELS",
+        _data_home() / "models")).expanduser()
+
+
+def _model_dir(kind: str) -> Path:
+    name = ("Qwen3-TTS-12Hz-0.6B-Base" if kind == "base"
+            else "Qwen3-TTS-12Hz-0.6B-CustomVoice")
+    return models_root() / name
+
+
+def probe_qwen() -> bool:
+    """只探测本地是否装好，不加载模型、不联网。"""
+    try:
+        return (venv_python().is_file() and worker_script().is_file()
+                and (_model_dir("base").is_dir()
+                     or _model_dir("custom").is_dir()))
+    except OSError:
+        return False
+
+
+class _WorkerClient:
+    """单例常驻子进程；同一时间只跑一个请求（合成不并发）。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = None
+        self._buffer = b""
+
+    def _ensure(self) -> subprocess.Popen:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        python = venv_python()
+        script = worker_script()
+        if not python.is_file():
+            raise RuntimeError(f"Qwen3-TTS venv 不存在：{python}")
+        if not script.is_file():
+            raise RuntimeError(f"缺少合成子进程：{script}")
+        env = dict(os.environ)
+        env.setdefault("DESKTOP_PET_QWEN_TTS_MODELS", str(models_root()))
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        self._buffer = b""
+        self._proc = subprocess.Popen(
+            [str(python), "-u", str(script)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, cwd=str(script.parent), env=env)
+        return self._proc
+
+    def _read_line(self, timeout: float) -> dict:
+        deadline = time.time() + timeout
+        fd = self._proc.stdout.fileno()
+        while b"\n" not in self._buffer:
+            remain = deadline - time.time()
+            if remain <= 0:
+                raise TimeoutError(f"Qwen3-TTS 合成超时（{timeout:.0f}s）")
+            ready, _, _ = select.select([fd], [], [], remain)
+            if not ready:
+                raise TimeoutError(f"Qwen3-TTS 合成超时（{timeout:.0f}s）")
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise RuntimeError("Qwen3-TTS 子进程已退出")
+            self._buffer += chunk
+        line, _, self._buffer = self._buffer.partition(b"\n")
+        return json.loads(line.decode("utf-8", "replace"))
+
+    def request(self, payload: dict, timeout: float = 180.0) -> dict:
+        with self._lock:
+            proc = self._ensure()
+            data = json.dumps(payload, ensure_ascii=False) + "\n"
+            try:
+                proc.stdin.write(data.encode("utf-8"))
+                proc.stdin.flush()
+                return self._read_line(timeout)
+            except (BrokenPipeError, OSError, ValueError):
+                self.close()
+                raise
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        except OSError:
+            pass
+
+
+_WORKER = _WorkerClient()
+
+_SAMPLE_RATE = 24000
+# 没有 PortAudio 时的外部播放器，按顺序挑第一个能用的
+_PLAYERS = (
+    ("paplay",),
+    ("ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"),
+    ("aplay", "-q"),
+    ("afplay",),
+)
+
+
+def _find_players() -> list[list[str]]:
+    """返回所有可用的外部播放器；macOS 优先 afplay，Linux 优先 paplay。"""
+    order = _PLAYERS
+    if sys.platform == "darwin":
+        order = tuple(reversed(_PLAYERS))
+    return [list(command) for command in order if shutil.which(command[0])]
+
+
+def _play_wav(path: str, should_stop) -> bool:
+    """播放一个 wav 文件；逐个尝试外部播放器，最后退回 sounddevice。"""
+    if sys.platform == "win32":
+        try:
+            import winsound
+            winsound.PlaySound(path, winsound.SND_FILENAME)
+            return not should_stop()
+        except Exception:              # noqa: BLE001 —— 继续走下面
+            pass
+    players = _find_players()
+    for command in players:
+        proc = subprocess.Popen(
+            command + [path], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        _play_wav.proc = proc
+        try:
+            while proc.poll() is None:
+                if should_stop():
+                    proc.terminate()
+                    return False
+                time.sleep(0.05)
+        finally:
+            _play_wav.proc = None
+        if proc.returncode == 0:
+            return True
+    try:                               # 没有外部播放器就试 PortAudio
+        import numpy as np
+        import sounddevice as sd
+        with wave.open(path, "rb") as fh:
+            frames = fh.readframes(fh.getnframes())
+            rate = fh.getframerate()
+            channels = fh.getnchannels()
+        audio = np.frombuffer(frames, dtype="<i2").astype("float32") / 32768.0
+        if channels > 1:
+            audio = audio.reshape(-1, channels)
+        sd.play(audio, rate)
+        sd.wait()
+        return not should_stop()
+    except Exception:                  # noqa: BLE001 —— 统一报播放失败
+        return False
+
+
+_play_wav.proc = None
+
+
+def _timeout() -> float:
+    try:
+        return max(30.0, float(os.environ.get("DESKTOP_PET_QWEN_TIMEOUT", "180")))
+    except ValueError:
+        return 180.0
+
+
+def split_sentences(text: str, limit: int = 120) -> list[str]:
+    """把一段回复切成句子级片段，便于边合成边播放。
+
+    优先在 。！？； 换行处切；单句超长时按 ``limit`` 硬切，避免一句等太久。
+    """
+    plain = to_plain(text)
+    if not plain:
+        return []
+    limit = max(24, int(limit))
+    pieces: list[str] = []
+    for raw in SENTENCE_RE.findall(plain):
+        piece = raw.strip()
+        if not piece:
+            continue
+        while len(piece) > limit:
+            pieces.append(piece[:limit])
+            piece = piece[limit:]
+        if piece:
+            pieces.append(piece)
+    return pieces or [plain]
+
+
+def cache_dir() -> Path:
+    """合成缓存目录；可用 ``DESKTOP_PET_TTS_CACHE`` 覆盖。"""
+    return Path(os.environ.get("DESKTOP_PET_TTS_CACHE",
+                               _data_home() / "tts_cache")).expanduser()
+
+
+def _cache_key(payload: dict) -> str:
+    """缓存键：音色参数 + 文本 + 参考音频的路径/大小/修改时间。"""
+    import hashlib
+    material = dict(payload)
+    ref = str(material.get("ref_audio") or "")
+    if ref:
+        try:
+            stat = Path(ref).stat()
+            material["_ref"] = [ref, stat.st_size, int(stat.st_mtime)]
+        except OSError:
+            material["_ref"] = [ref, 0, 0]
+    blob = json.dumps(material, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _prune_cache(directory: Path, keep: int = 400) -> None:
+    """只保留最近的 ``keep`` 个缓存 wav，避免无限膨胀。"""
+    try:
+        files = sorted(directory.glob("*.wav"), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return
+    for old in files[:-keep] if len(files) > keep else []:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def install_steps() -> list[str]:
+    """返回本机安装 Qwen3-TTS 的命令清单（只展示，不自动联网）。"""
+    venv = venv_python().parent.parent
+    bin_dir = "Scripts" if sys.platform == "win32" else "bin"
+    pip = venv / bin_dir / ("pip.exe" if sys.platform == "win32" else "pip")
+    py = venv / bin_dir / ("python.exe" if sys.platform == "win32" else "python")
+    models = models_root()
+    base = models / "Qwen3-TTS-12Hz-0.6B-Base"
+    custom = models / "Qwen3-TTS-12Hz-0.6B-CustomVoice"
+    return [
+        f"{sys.executable} -m venv {venv}",
+        f"{pip} install -U pip wheel qwen-tts soundfile modelscope",
+        f"{py} -c \"from modelscope import snapshot_download; "
+        f"snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-Base', "
+        f"local_dir=r'{base}')\"",
+        f"{py} -c \"from modelscope import snapshot_download; "
+        f"snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice', "
+        f"local_dir=r'{custom}')\"",
+        "# 装好后重启桌宠应用；设置页可点「试听」自检",
+    ]
+
+
+def _card_voice(card: dict) -> tuple[str, str, str, str, str, float, float, float]:
+    """从音档取出 (mode, speaker, ref_audio, ref_text, language, rate, pitch, volume)。"""
+    mode = str(card.get("mode") or "").strip().lower()
+    speaker = str(card.get("speaker_id") or "").strip()
+    ref = str(card.get("ref_audio") or "").strip()
+    ref_text = str(card.get("ref_text") or "").strip()
+    if mode not in ("custom", "clone"):
+        mode = "clone" if ref and Path(ref).is_file() else "custom"
+    if mode == "clone" and not (ref and Path(ref).is_file()):
+        mode = "custom"                 # 参考音频丢了就退回内置音色
+    language = str(card.get("lang") or "Chinese").strip() or "Chinese"
+    prosody = card.get("prosody") if isinstance(card.get("prosody"), dict) else {}
+
+    def _num(key: str, default: float) -> float:
+        value = prosody.get(key)
+        return float(value) if isinstance(value, (int, float)) else default
+
+    return (mode, speaker, ref, ref_text, language,
+            _num("rate", 1.0), _num("pitch", 0.0), _num("volume", 1.0))
+
+
+class QwenTTSPlayer:
+    """Qwen3-TTS 播放器；模型跑在隔离 venv 的子进程里。
+
+    - ``custom`` 模式用 CustomVoice 的内置音色；
+    - ``clone`` 模式用 Base + 参考音频（可选参考文本）做零样本克隆；
+    - 合成结果落临时 wav，再交给 paplay / ffplay / aplay / afplay 播放。
+    """
+
+    def __init__(self, card: dict | None = None):
+        self.card = card if isinstance(card, dict) else {}
+        self._stop = False
+
+    @staticmethod
+    def available() -> bool:
+        return probe_qwen()
+
+    def play(self, text: str, sku: str = "", *, token=None,
+             on_mark=None, on_done=None, on_error=None) -> bool:
+        """按句合成并播放；命中本地缓存就不再请求模型。
+
+        成功返回 True，任何环境缺失 / 播放失败都返回 False。
+        """
+        del sku, token                 # token 由门禁持有，播放器只回报事件
+        self._stop = False
+        chunks = split_sentences(text)
+        if not chunks:
+            if callable(on_error):
+                on_error(ValueError("待合成文本为空"))
+            return False
+        mode, speaker, ref, ref_text, language, rate, pitch, volume = \
+            _card_voice(self.card)
+        base = {
+            "cmd": "speak", "mode": mode,
+            "speaker": speaker, "language": language, "rate": rate,
+            "pitch": pitch, "volume": volume,
+            "ref_audio": ref, "ref_text": ref_text,
+        }
+        cache = cache_dir()
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            use_cache = os.access(cache, os.W_OK)
+        except OSError:
+            use_cache = False
+        temp_files: list[str] = []
+        try:
+            for chunk in chunks:
+                if self._stop:
+                    return False
+                payload = dict(base, text=chunk)
+                key = _cache_key(payload)
+                path = ""
+                if use_cache:
+                    candidate = cache / f"{key}.wav"
+                    try:
+                        if candidate.is_file() and candidate.stat().st_size > 44:
+                            path = str(candidate)
+                    except OSError:
+                        path = ""
+                if not path:
+                    resp = _WORKER.request(payload, timeout=_timeout())
+                    if not resp.get("ok"):
+                        raise RuntimeError(
+                            resp.get("error") or "Qwen3-TTS 合成失败")
+                    fresh = str(resp.get("wav") or "")
+                    if not fresh or not Path(fresh).is_file():
+                        raise RuntimeError("Qwen3-TTS 没有返回音频文件")
+                    if use_cache:
+                        cached = cache / f"{key}.wav"
+                        try:
+                            shutil.copyfile(fresh, cached)
+                            os.chmod(cached, 0o600)
+                            path = str(cached)
+                        except OSError:
+                            path = fresh
+                    else:
+                        path = fresh
+                    temp_files.append(fresh)
+                if self._stop:         # 合成期间被打断：余下句子都不放
+                    return False
+                if callable(on_mark):
+                    on_mark()
+                if not _play_wav(path, lambda: self._stop):
+                    raise RuntimeError(
+                        "播放失败：没有可用音频设备或播放器"
+                        "（paplay / ffplay / aplay / afplay）")
+            if use_cache:
+                _prune_cache(cache)
+        except Exception as exc:       # noqa: BLE001 —— 播放失败只回错误
+            if callable(on_error):
+                on_error(exc)
+            return False
+        finally:
+            for path in temp_files:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        if callable(on_done):
+            on_done()
+        return True
+
+    def stop(self) -> None:
+        self._stop = True
+        proc = _play_wav.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass

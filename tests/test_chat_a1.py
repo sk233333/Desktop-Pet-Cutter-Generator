@@ -436,7 +436,7 @@ def test_search_mode_omits_response_format(monkeypatch):
 
 
 def test_bubble_chars_config_and_clamp_override():
-    assert cc.bubble_chars({}) == 120
+    assert cc.bubble_chars({}) == 240
     assert cc.bubble_chars({"chat": {"bubble_chars": 40}}) == 40
     assert cc.bubble_chars({"chat": {"bubble_chars": 9999}}) == 400
     out = cc.clamp({"text": "x" * 200, "emotion": "normal",
@@ -517,7 +517,7 @@ def test_probe_search_reports_unsupported_field(monkeypatch):
 
 def test_pet_space_ai_menu_has_search_probe():
     src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
-    assert "联网搜索…" in src
+    assert "服务端联网…" in src
     assert "_AISearchProbeWorker" in src
     assert "_toggle_search" in src
 
@@ -582,6 +582,29 @@ def test_bubble_priority_and_streaming_guard_shape():
     assert 'if eff.get("bubble") and not self._chat_busy():' in src
     assert "def _chat_busy(self)" in src
     assert "def _feedback_bubble(self" in src
+
+
+def test_chat_does_not_expose_launch_actions():
+    """对话词表默认剔除 launch:*，避免模型把「打开计算器」当回答直接执行。"""
+    src = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
+    assert 'if not chat_cfg.get("allow_launch"):' in src
+    assert 'not str(k).startswith("launch:")' in src
+
+
+def test_bubble_background_is_self_painted():
+    """顶层透明 QLabel 的 QSS 背景不落像素，必须自绘圆角底。"""
+    src = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
+    assert "class _BubbleLabel(QLabel)" in src
+    assert "drawRoundedRect" in src
+    assert "_BubbleLabel(None, Qt.WindowType.Tool" in src
+    assert "background:rgba(255,255,255,240)" not in src
+    # 尺寸按最长行定宽、按换行后的实际高度定高
+    assert "def _soft_break" in src
+    assert "int(Qt.TextFlag.TextWordWrap)" in src
+    assert "lbl.setFixedSize(width, height)" in src
+    # 流式气泡从头显示，不再用尾部切片顶掉前面的字
+    assert "[-60:]" not in src
+    assert "text[:bubble_chars(self._chat_cfg)]" in src
 
 
 def test_pet_window_has_no_legacy_state_writes():

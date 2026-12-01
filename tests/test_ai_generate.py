@@ -44,6 +44,9 @@ PROTECTED = (
     "desktop_pet/effect_table.json",
 )
 GUI_TEST = "test_pet_window_mouth.py"
+# v0.3.2 的会议面板接线守卫在函数内 import QCoreApplication，同样属于 GUI 测试；
+# 白名单显式列出，避免模块级扫描把纯逻辑测试也一起跳过。
+GUI_TESTS = {GUI_TEST, "test_v032_meeting.py"}
 
 
 def _req(size=(8, 8), body=b"x") -> AIGenRequest:
@@ -290,4 +293,4 @@ def test_aig_skip_policy_unchanged():
     needle = "from " + "PyQt6"
     gui = {p.name for p in (ROOT / "tests").glob("test_*.py")
            if needle in p.read_text(encoding="utf-8")}
-    assert gui == {GUI_TEST}, f"GUI 测试文件应只有 {GUI_TEST}，实际 {sorted(gui)}"
+    assert gui == GUI_TESTS, f"GUI 测试文件应只有 {sorted(GUI_TESTS)}，实际 {sorted(gui)}"

@@ -5,7 +5,9 @@
 落点 ``~/.config/desktop_pet/memory/<sku>.json``；不走
 ``upgrade_core.commit_changes()``，也不改 manifest / schema。
 只有用户说出显式触发词（「记住…」）才写；读取失败按空记忆处理，
-不把异常带进对话链路。本模块零 Qt、零第三方依赖。
+不把异常带进对话链路。治理窗口 ``memory_ui`` 只通过本模块查看 / 编辑 /
+删除同一份 0600 文件，不新增状态源、不碰 manifest / arbiter。
+本模块零 Qt、零第三方依赖。
 """
 
 from __future__ import annotations
@@ -79,6 +81,38 @@ def load_memory(sku, root=None) -> list[dict]:
     return out
 
 
+def _write_entries(sku, entries: list[dict], p: Path) -> bool:
+    """原子写回；没有剩余条目时直接删文件。"""
+    if not entries:
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            _warn(f"clear:{p}", f"记忆删除失败：{exc}")
+            return False
+        return True
+    tmp = p.with_name(p.name + ".tmp")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"sku": sku, "entries": entries},
+                                  ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, p)
+    except OSError as exc:
+        _warn(f"write:{p}", f"记忆写盘失败：{exc}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
 def extract_trigger(text) -> str | None:
     """只有「记住…」这类显式触发才返回待记内容，其余一律 None。"""
     s = (text or "").strip() if isinstance(text, str) else ""
@@ -104,26 +138,72 @@ def append_memory(sku, text, root=None, now=None) -> dict | None:
     at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))
     entry = {"text": text, "at": at}
     entries.append(entry)
-    entries = entries[-MAX_ENTRIES:]
-    tmp = p.with_name(p.name + ".tmp")
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps({"sku": sku, "entries": entries},
-                                  ensure_ascii=False, indent=2),
-                       encoding="utf-8")
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, p)
-    except OSError as exc:
-        _warn(f"write:{p}", f"记忆写盘失败：{exc}")
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+    if not _write_entries(sku, entries[-MAX_ENTRIES:], p):
         return None
     return entry
+
+
+def update_entry(sku, index, text, root=None) -> bool:
+    """改一条记忆的正文（时间戳不动）；越界 / 空文本 / 与其它条目重复返回 False。"""
+    text = (text or "").strip()[:MAX_TEXT] if isinstance(text, str) else ""
+    if not text:
+        return False
+    p = memory_path(sku, root)
+    if p is None:
+        return False
+    entries = load_memory(sku, root)
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        return False
+    if not 0 <= index < len(entries):
+        return False
+    if entries[index].get("text") == text:
+        return False
+    if any(e.get("text") == text for i, e in enumerate(entries) if i != index):
+        return False
+    entries[index] = {"text": text, "at": entries[index].get("at") or ""}
+    return _write_entries(sku, entries, p)
+
+
+def delete_entries(sku, indices, root=None) -> bool:
+    """按 ``load_memory()`` 的下标删除指定条目；删空时连带删文件。"""
+    picked = {int(i) for i in (indices or ()) if int(i) >= 0}
+    if not picked:
+        return False
+    p = memory_path(sku, root)
+    if p is None:
+        return False
+    entries = load_memory(sku, root)
+    kept = [e for i, e in enumerate(entries) if i not in picked]
+    if len(kept) == len(entries):
+        return False
+    return _write_entries(sku, kept, p)
+
+
+def clear_memory(sku, root=None) -> bool:
+    """删除该 SKU 的记忆文件；不存在返回 False。"""
+    p = memory_path(sku, root)
+    if p is None:
+        return False
+    try:
+        p.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        _warn(f"clear:{p}", f"记忆删除失败：{exc}")
+        return False
+    return True
+
+
+def list_skus(root=None) -> list[str]:
+    """有记忆文件的桌宠键（按文件名，排序后返回）。"""
+    d = Path(root) if root else default_root()
+    try:
+        names = [p.stem for p in d.iterdir() if p.suffix == ".json"]
+    except OSError:
+        return []
+    return sorted(n for n in names if valid_sku(n))
 
 
 def memory_lines(entries, limit: int = 8) -> list[str]:

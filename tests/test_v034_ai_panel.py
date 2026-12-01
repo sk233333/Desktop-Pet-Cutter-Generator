@@ -55,14 +55,16 @@ def test_v034_ai_panel_is_the_icon_target():
 def test_v034_panel_has_chat_and_all_switches():
     src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
     for text in ('("对话", ("chat", "enabled")',
-                 '("多模型路由", ("routing", "enabled")',
                  '("用量记录", ("chat", "usage_log")',
-                 '("系统钥匙串", ("chat", "keyring")',
                  '("本地 Agent 循环", ("agent", "enabled")',
                  '("多 Agent 配置期", ("multi_agent", "enabled")',
-                 '("云办公", ("cloud", "enabled")',
-                 '("语音", ("voice", "enabled")'):
+                 '("云办公", ("cloud", "enabled")'):
         assert text in src
+    # 没有配置 UI 的三个开关不再占界面；配置键仍可手改 agent.json
+    for text in ('("多模型路由", ("routing", "enabled")',
+                 '("系统钥匙串", ("chat", "keyring")',
+                 '("语音", ("voice", "enabled")'):
+        assert text not in src
     assert "save_agent_config(cfg)" in src
 
 
@@ -82,11 +84,12 @@ def test_v034_model_interface_is_a_panel_tool():
     src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
     panel = src.split("class AIPanelDialog", 1)[1].split(
         "class AIModelButton", 1)[0]
-    assert '("模型接口…", self._open_model)' in panel
-    assert "self.owner._open_ai_model()" in panel
-    for label in ("AI 生成参数…", "AI 标注报告…", "用量统计…",
-                  "密钥来源…", "开会评审…", "云办公状态…"):
-        assert label in panel
+    assert '("办公桌开会…", self._open_meeting_room)' in panel
+    for label in ("模型接口…", "AI 生成参数…", "AI 标注报告…",
+                  "用量统计…", "密钥来源…", "聊天记录…",
+                  "多 Agent 扇出…", "多 Agent 讨论…", "表情中间帧…",
+                  "开会评审…", "云办公状态…"):
+        assert label not in panel
 
 
 def test_v034_defaults_still_off_in_example():

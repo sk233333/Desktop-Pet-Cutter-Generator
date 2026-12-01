@@ -20,7 +20,7 @@
 
 | 项 | 当前值 |
 |---|---|
-| 分支状态 | 本地工作树，`origin/main = 1cfa1d7`，**未 commit / 未 push** |
+| 分支状态 | 本地工作树，`origin/main = ea591d4`，**未 commit / 未 push** |
 | 测试 | `645 passed`（系统环境，含 PyQt6） |
 | Qt-free 验证 | 真干净 venv：`626 passed, 1 skipped` |
 | GUI 用例差 | 645 − 626 = 19：来自 `tests/test_pet_window_mouth.py`（19 条，需 PyQt6）；另有 1 条参数化用例的 ID 在两版 pytest 下命名不同，不是增减 |
@@ -35,9 +35,9 @@
 - `open_tier1 = 2`、`waiting_conditions = 5`、`wont_fix = 10`、`issues = 15` 是**独立的状态 / 问题计数，不与 71 相加**，也不从 30 里扣减；
 - 因此不要用 `41 + 30 + 2 + 5` 这种口径汇总；同一个功能可能同时带 `local_unreviewed` 与 `open_tier1` 标记，按 ID 引用，不按数字相加；
 - PROJECT_STATUS §1 标题仍写「69 条 FEAT-*」，与 front-matter 的 71 有 2 条差异；**以 counts 与 `review_split` 的 ID 列表为准**，该表头差异登记进 R0 订正清单；
-- `origin/main` 仍是 `1cfa1d7`，clone 下来看不到当前工作树内容。
+- `origin/main` 仍是 `ea591d4`，clone 下来看不到当前工作树内容。
 
-> **当前阶段判断**：优化对象是仓库状态，不是功能表。先做 R0（汇总回执 + 口径核对 + push + tag），§11 只是候选池，不是排期。
+> **当前阶段判断**：R0 已发布；后续工作树按新批次核对。§11 只是候选池，不是排期。
 
 ---
 
@@ -76,7 +76,7 @@
 |---|---|---|
 | 流式对话 | 气泡流式显示，结束写聊天记录 | `chat_worker.py`、`chat_provider.py` |
 | 人设卡 | 按 SKU 读只读白名单，注入 `[persona]` 短段；默认关 | `persona_card.py`、`chat_contract.py` |
-| 长期记忆 | 按 SKU + stem 存储，`remember` 语义触发 | `memory_store.py` |
+| 长期记忆 | 按 SKU + stem 存储，`remember` 语义触发；可查看 / 编辑 / 删除 | `memory_store.py`、`memory_ui.py` |
 | 当前时间注入 | system prompt 带本地日期与星期 | `chat_contract.py` |
 | 接口绑定 | 每只桌宠可绑不同 provider / model | `chat_contract.py`、`ui_app.py` |
 | 联网搜索 | `chat.search` 默认关，可全局 / profile / SKU / 单只 / 会议角色覆盖 | `chat_provider.py` |
@@ -168,7 +168,7 @@ flowchart LR
 | `chat.enabled` | `false` | 是否允许对话 |
 | `chat.provider` / `model` / `key_env` | 空 | 接口与密钥来源 |
 | `chat.history` | `10` | 上下文保留轮数 |
-| `chat.bubble_chars` | `120` | 气泡最多显示字数（10–400） |
+| `chat.bubble_chars` | `240` | 气泡最多显示字数（10–400） |
 | `chat.bubble_hold_ms` | `0` | `0` = 按字数自适应 3–12 秒；正整数 = 固定毫秒 |
 | `chat.search` | `false` | 服务端联网搜索开关；可 `true` 或 `{field,value}` |
 | `chat.json_mode` | `object` | 是否要求 JSON 回复；搜索开启时不发送 |
@@ -210,7 +210,7 @@ flowchart LR
 | 能力 | 现状 |
 |---|---|
 | 主动性（定时提醒 / 主动搭话） | 未实现；需先定免打扰时段、最短间隔、每日上限 |
-| 记忆治理 UI | 只能写，不能查看 / 删除 / 编辑 |
+| 记忆治理 UI | ✅ 已补：桌宠空间「AI → 记忆…」/ 右键「长期记忆…」查看、编辑、删除；只动同一 0600 文件，不扩状态源 |
 | 多模态截图 | 未实现；需定截图方式（框选屏幕 / 选文件）与图片压缩、费用提示 |
 | 客户端搜索意图分流 | 未实现；开不开搜索由服务端决定 |
 | 搜索来源展示 | 只显示正文，不展示引用与出处 |
@@ -221,7 +221,8 @@ flowchart LR
 - `enable_search` 只是「允许联网」，不保证每次检索；是否强制由服务商决定。
 - 搜索模式不发送 `response_format`；模型可能返回普通文本，此时按中性表情显示。
 - 气泡长文本只显示前 `bubble_chars` 字，全文在聊天记录窗口。
-- 未 commit / 未 push；clone `origin/main` 看不到当前工作树内容。
+- R0 已 push（`origin/main = ea591d4`，8 条 tag）；本批记忆治理 UI 与文档订正
+  仍未 commit / 未 push。
 
 ### 7.4 等条件项
 
@@ -291,20 +292,21 @@ python3 -m pytest -q
 MPLBACKEND=Agg /tmp/petvenv2/bin/python -m pytest -q
 
 # 保护文件相对基线零 diff（比对工作树，不只看 git status）
-git diff --name-only 1cfa1d7 -- \
+git diff --name-only ea591d4 -- \
   desktop_pet/anim.py desktop_pet/arbiter.py desktop_pet/manifest_io.py \
   desktop_pet/manifest.schema.json desktop_pet/effect_table.json \
   desktop_pet/expr_state.py .github/workflows
 # 输出为空才算零 diff；git status --porcelain 只能说明“有没有改过”，
-# 不能证明“相对基线 1cfa1d7 没改”。
+# 不能证明“相对基线 ea591d4 没改”。
 ```
 
-当前结果（2026-11-27 实测）：
+本地工作树回执（本次文档订正未重跑）：
 
-- 系统环境：`645 passed`；collect-only 也是 645。
-- 干净 venv：`626 passed, 1 skipped`；`import PyQt6` 返回 `ModuleNotFoundError`。
+- 系统环境：`705 passed`。
+- 干净 venv：`686 passed, 1 skipped`；`import PyQt6` 返回 `ModuleNotFoundError`。
+- R0 发布回执与本地结果分开记录，见 [HANDOFF_NEW_CHAT.md §五](HANDOFF_NEW_CHAT.md#五测试与校验)。
 - 差值 19：全部来自 `tests/test_pet_window_mouth.py`（19 条，需 PyQt6）；另有 1 条 `test_chat_a1.py` 参数化用例的 ID 在两版 pytest 下命名不同（`raw4` vs 展开后的长 ID），不是新增或减少。
-- 保护文件：`git diff --name-only 1cfa1d7 -- <7 项>` 输出为空。
+- 保护文件：`git diff --name-only ea591d4 -- <7 项>` 输出为空。
 
 测试分层：
 
@@ -341,19 +343,19 @@ python3 desktop_pet/launch.py --cli
 
 ## 11. 候选方向（均未授权 / 未排期）
 
-> 本节是**候选池，不是路线图**。当前唯一应做的是 **R0：把仓库状态收口**——汇总回执、口径核对、push、按 M2 定 tag、冻结。R0 未完成前，下列代码项一律不开工；不要拿同期产品的评分表来给自己排期。
+> 本节是**候选池，不是路线图**。R0 已完成；候选项不跟本批走，也不因此自动获得开工授权。
 
 | 层级 / 归类 | 项 | 前置与边界 |
 |---|---|---|
-| **第 0 层 · R0（现在做）** | 补这几批的汇总回执；核三处口径；复核人设头号断言；feat / test / docs 一次 push，按 M2 定 tag 后冻结 | 当前唯一动作；未 push 前不叠新功能 |
+| **第 0 层 · R0（已完成）** | C0–C9 十批已 push（`origin/main = ea591d4`），annotated `v0.3.3`；四条补钉已核实 | 已冻结；后续按新批次另算 |
 | **第 1 层 · 零代码、可并行** | 八条创新翻成对外表述（「AI 权限最小、改完可逐比特验证」）；五档治理 / 反假绿案例库 / 用户层数据契约写成独立方法论文档；README 加「设计取舍」节 | 不动仓库、不动 `desktop_pet/`、不扩功能 |
-| **第 2 层 · 补接线（R3 性质）** | 记忆治理 UI、停止生成按钮、搜索来源展示、TIER1-02 路由 UI | R0 推完；不扩状态源、不加网络面 |
+| **第 2 层 · 补接线（R3 性质）** | 停止生成按钮、搜索来源展示、TIER1-02 路由 UI；记忆治理 UI 已补（本轮） | 不扩状态源、不加网络面 |
 | **第 2 层 · 单独边界 + 显式授权** | 主动性（定时提醒 / 主动搭话）、多模态截图、TIER1-01 密钥写入 | 单独授权；先定免打扰与频率、截图方式与压缩/费用、用户层写盘与迁移 |
 | **不捡** | WF-001~010 | 明确否决，禁止作为新任务捡回 |
 
 说明：
 
-- **记忆治理 UI** 是全表里最接近「把逐比特可验证翻成用户看得见的能力」的一项，不是新功能堆叠，但仍需等 R0。
+- **记忆治理 UI** 已在本轮补接线并移出候选池：只经 `memory_store.py` 查看 / 编辑 / 删除同一份 0600 文件，不新增状态源，也不碰 manifest / arbiter。
 - **主动性 / 多模态截图** 属新网络面、新数据面，性质是「等授权」，不是 P1 排期。
 - 第 2 层开工的止损线不变：真素材到位 / C-1 触发 / 真实使用者提出具体缺口 / 单独授权，满足任一才继续。
 - §7.2 只描述缺口现状，本节只做归类与前置，两处不重复排优先级。
@@ -362,7 +364,8 @@ python3 desktop_pet/launch.py --cli
 
 ## 12. 授权与提交边界
 
-- 当前改动**未 commit / 未 push / 未打 tag**，需用户验收后再按显式路径提交。
+- R0 已 push（`origin/main = ea591d4`，8 条 tag）；本批记忆治理 UI 与文档订正
+  仍未 commit / 未 push，需用户验收后再按显式路径提交。
 - 保护 7 项零 diff；如需改动，必须单独授权。
 - 默认零网络；新增联网能力必须默认关，并保留显式开关与失败提示。
 - 不新增 Python 依赖、不下载模型权重。

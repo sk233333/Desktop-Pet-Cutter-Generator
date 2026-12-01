@@ -326,8 +326,9 @@ python3 desktop_pet/launch.py --cli  # 要原来的命令行多窗口流程
 ### AI 对话（A1，默认关闭）
 
 编辑器左上角的 **AI 图标**现在打开「AI 助手」面板：对话、对话模型、模型接口、
-所有 AI 开关，以及生成参数 / 标注报告 / 用量 / 密钥 / 开会 / 云办公入口都在这。
-面板默认全关，不会自动联网。
+对话 / 用量 / Agent / 多 Agent / 云办公开关，以及生成参数 / 标注报告 /
+用量 / 密钥 / 开会 / 云办公入口都在这。多模型路由、系统钥匙串、语音不再
+放界面开关（没有配置入口），需要时手改 `agent.json`。面板默认全关，不会自动联网。
 
 1. 点 AI 图标，在「对话」里填 `base_url` / `model` / `key_env`，点「保存对话模型」；
 2. 把密钥放进 `key_env` 指向的环境变量（如 `DESKTOP_PET_API_KEY`），
@@ -348,7 +349,7 @@ python3 desktop_pet/launch.py --cli  # 要原来的命令行多窗口流程
   （`base_url` / `model` / `key_env` / `provider`）；对话与 `ask_pet`
   按「SKU + stem」取覆盖，没绑定就回落到全局 `chat`（旧版只写在
   `skus[<sku>].chat` 的绑定仍作为该 SKU 的默认值生效）。
-- 气泡显示长度与停留：`chat.bubble_chars`（默认 120，范围 10–400）决定
+- 气泡显示长度与停留：`chat.bubble_chars`（默认 240，范围 10–400）决定
   单次气泡最多显示多少字，超出部分仍完整保存在聊天记录里；
   `chat.bubble_hold_ms` 为 0 时按字数自动停留（3–12 秒），填正整数则固定
   毫秒数。气泡是独立置顶小窗，会自动换行并夹在屏幕内，长回复不会被桌宠
@@ -367,7 +368,8 @@ python3 desktop_pet/launch.py --cli  # 要原来的命令行多窗口流程
   `~/.config/desktop_pet/keys/<配置名>.key`（0600），配置里只记路径。
   这样三个以上模型可以各用各的密钥文件，互不影响。配置文件本身在
   `~/.config/desktop_pet/model_profiles.json`（0600）。
-- 多 Agent 扇出：AI 助手面板「多 Agent 扇出…」把同一个问题分别问 1~3 个
+- 多 Agent 扇出：面板入口已移除（AI 功能只保留「办公桌开会…」）；
+  `multi_agent_runtime` 仍保留，可把同一个问题分别问 1~3 个
   Agent（优先用开会评审角色，没有配置时退回已保存的模型配置）。
   可勾选 Agent、看逐个进度、随时取消；只读展示各自报告和冲突，
   不写 manifest、不自动执行。用量记在 `multi_agent` 类别。
@@ -380,13 +382,25 @@ python3 desktop_pet/launch.py --cli  # 要原来的命令行多窗口流程
   或自定义任意正整数；每只桌宠一说完就实时显示在右侧（不等整场结束），
   最后补主持人总结、末轮共识与分歧。不自动
   执行；讨论用自然语言（不受全局 JSON 模式影响）。
+  - 资料：提问框下方「资料…」可选一个本地 `.txt / .md / .json / .csv /
+    .py / .docx`，抽出正文附在问题后一起发给参会桌宠；只读、不落盘、
+    最多 6000 字（超出截断并在界面标出），清除后立即失效。PDF 与旧版
+    `.doc` 暂不支持。正文会随提问进入已配置的模型接口。
+  - 联网：底部「联网」勾选默认关；勾上后由主持人把问题拆成 1~3 条检索词
+    并行检索、按 URL 去重，结果全桌共享（少于 10 条就换词继续补搜，最多
+    20 轮），未配置时状态栏直接提示。
+    同时只对腾讯 TokenHub 写 `web_search_options.enable`，其余接口
+    （LongCat / 阿里云 deepseek）自动跳过并在状态栏说明。TokenHub 还需在
+    控制台「开通管理 → 插件」开通联网搜索，否则不会真的搜。讨论提示词
+    始终要求：实时信息没有来源就说不知道，不给具体数值。
   - 主持人：默认第一只添加的桌宠当主持人，坐桌子正中（金色描边 +「主」
     徽标），可在上方「主持人」下拉里更换。讨论结束后由主持人收尾总结，
     总结的 token 记在 `meeting_host` 类别（主持人名下）。
   - 当前时间：每位参与者的 prompt 与主持人总结都会以**纯值**带上本地
     当前时间（含星期），不附加「以它为准 / 不要自己推算」这类任务框架
     字样，免得模型在回答里复述「系统给出的时间是…」。
-  - 讨论到底：最多 8 轮，每轮把「其他人观点 + 自己上一轮观点」一起交给
+  - 讨论到底：默认最多 8 轮（`entertainment.until_rounds` 可改到 1–50），
+    每轮把「其他人观点 + 自己上一轮观点」一起交给
     各方，要求先核对事实与理由、只有实质性分歧才反驳（不要为不同而制造
     分歧）；第一轮就要求「第一句给结论」，短答案如 `2` / `我认为1+1等于2`
     也视为同一结论，「同意，结论：2+3=5」「答案是 5——…」这类前缀会先剥掉，
@@ -408,7 +422,28 @@ python3 desktop_pet/launch.py --cli  # 要原来的命令行多窗口流程
     会接着上一轮切片，从被打断的那只桌宠继续，已说过的不再重复；上一轮
     已经完整结束时才开新一轮。主持人只依据最新一轮切片收尾。「删除对话」
     删除当前对话与它的本机记录，历史窗口也能逐条删除。
-- 表情中间帧：AI 助手面板「表情中间帧…」为当前画布素材选两张同尺寸 PNG，
+- **娱乐讨论（语音，默认关闭）**：`entertainment.enabled` 打开后可用。左侧是
+  参会桌宠，右侧是微信式聊天（**圆形头像**、名字只用于内部映射，界面优先显示
+  头像）。5 个内置场景：单人 / 双人 / 三人 / 六人 / 十二人；席位不足时自动补
+  「嘉宾」，点嘉宾头像可给它选一个 Qwen3-TTS 内置音色（**只在本场生效、不写盘**）。
+  - 音档与接口都按**形象（SKU + stem）**保存：`~/.config/desktop_pet/voice/<sku>__<stem>.json`，
+    同 SKU 的多只形象可以各用不同音色、不同 API；旧 `<sku>.json` 仍作为该 SKU
+    的兜底，没单独设置的形象继续沿用。
+  - 语音按**句子级流式**播放：先切句、逐句合成、逐句播；合成结果缓存到
+    `~/.local/share/desktop_pet/tts_cache/`（可用 `DESKTOP_PET_TTS_CACHE` 改位置，
+    自动只保留最近 400 段）。点席位头像可**静音 / 音量 ±10% / 单独试听**，
+    静音席只显示文本、不占播放门禁。
+  - **克隆参考音频**会先做本地预处理：WAV 转单声道、裁首尾静音、去直流、
+    峰值归一、限制在 2–30 秒；非 WAV 在装有 `ffmpeg` 时自动转 24k 单声道，
+    没装就按原文件使用并提示。克隆真人声音前必须勾选
+    「已获得声音本人授权」，授权文案写进音档的 `reference_consent`。
+    参考文本可用本机 ASR（`agent.json → voice.asr`）一键转写。
+  - **导出 / 续跑**：历史窗口可把一次讨论导出为 Markdown；「从下一轮继续」
+    会恢复场景、席位与音色，并把已有轮次铺在聊天里，从最后一轮之后接着讨论。
+  - 历史记录最多保留 50 轮；`meeting_history_entertainment.json` 仍是 0600、
+    只存白名单字段（不含 key / URL）。
+
+- 表情中间帧：面板入口已移除；`expr_frames_build` 仍可为两张同尺寸 PNG
   先预览插值中点，再插值 2~8 帧，按 `hold_ms` 写入 `items[].expr_frames`；
   生成前检查单帧字节预算，已登记的中间帧可一键删除登记。
   运行时按帧序播放，下次召唤生效。写盘仍走统一 `commit_changes()`。
@@ -469,7 +504,8 @@ AI 对话期间（请求中 / 气泡展示 / 说话中）随机小对话与动�
 不附加任务框架字样；开启前零网络、零后台轮询。
 
 - 模型 ID 与地址不写死；换模型只改配置，不改代码。
-- 多模型路由（v0.3.1，默认关）：`routing.enabled=true` 后按
+- 多模型路由（v0.3.1，默认关；面板不放开关，手改 `agent.json`）：
+  `routing.enabled=true` 后按
   `routing.tasks.chat / vision / reasoning` 选 profile / model；空值回退
   顶层 `provider` / `chat.model`。视觉标注读 `vision.model`，
   开会角色可设 `task=reasoning`。
@@ -479,7 +515,8 @@ AI 对话期间（请求中 / 气泡展示 / 说话中）随机小对话与动�
   `chat in≈N tok out≈M tok` 类别行，并累计到
   `~/.config/desktop_pet/usage.json`（0600）；桌宠右键「用量统计…」可看。
   不含正文 / URL / key / 原图名。
-- 系统钥匙串可选：环境变量优先；`chat.keyring=true` 才尝试可选 keyring，
+- 系统钥匙串可选（面板不放开关，手改 `agent.json`）：环境变量优先；
+  `chat.keyring=true` 才尝试可选 keyring，
   `chat.key_file` 指定的文件在 POSIX 下必须是 0600。右键「密钥来源…」
   只检查来源与可用性，不显示 key 内容。
 - 复用模型接口的 key：对话的 `key_env` 与 `ai_motion.json` 的 `key_env`
@@ -493,9 +530,26 @@ AI 对话期间（请求中 / 气泡展示 / 说话中）随机小对话与动�
   或在 `profiles.<provider>.search` 里按服务声明默认字段。SKU 级
   `skus.<sku>.chat.search`、单只 `skus.<sku>.pets.<stem>.chat.search`
   和会议角色 `roles[].chat.search` 都可各自覆盖。桌宠空间卡片右上角
-  「AI」菜单里的「联网搜索…」会先做一次 1-token 探测：接口接受才开启，
+  「AI」菜单里的「服务端联网…」会先做一次 1-token 探测：接口接受才开启，
   不支持就弹提示；拿到首包立即断开，不把探测内容当聊天记录。
   服务端不支持该字段会直接报错，关掉即恢复；不做自动重试或静默改参。
+- 应用侧联网检索（默认关，推荐）：在 `agent.json` 加全局 `web_search`
+  段（目前实现博查：`provider=bocha`、`endpoint`、`key_env=BOCHA_API_KEY`
+  或 `key_file`），也可以直接在 AI 助手面板的「联网搜索（可选）」里填
+  地址 / 环境变量名 / key / 条数，点「保存搜索配置」和「测试搜索」。
+  再把单只桌宠的 `chat.web_search` 设为 `true`，或在
+  桌宠空间「AI → 联网检索（本地）…」里打开；会议底部「联网」勾选同样生效。
+  开启后单只对话默认由模型决定是否搜；先搜再喂模式下每次提问固定搜一次
+  （默认 5 条、300 秒内同一问题复用缓存），
+  把标题 / 摘要 / URL / 日期拼进 prompt，任何接口都能用；会议由主持人拆
+  1~3 条检索词并行搜、按 URL 去重，全桌共享同一份（资料不足时补搜一轮）。
+  检索失败只注入「没获取到资料」，不中断对话、不编数字。这条与上面的服务端字段互不影响，可单独开关。
+  默认交给模型自己判断要不要搜（「AI → 联网模式…」可切回「先搜再喂」）：
+  先带 `web_search` 工具请求一次，模型调用时执行搜索并追加 `role=tool`
+  结果再作答（单轮最多 20 次，一轮可并行多个查询，不够会换关键词补搜）；
+  接口不支持 tools 时自动
+  退回先搜再喂。
+
 - 云办公默认关：右键「发送办公事件…」先检查 `cloud.enabled` / `consent` /
   https `base_url` / `key_env` 四项，未就绪只提示、不联网。
 - 多角色开会评审（v0.3.2，默认关）：复制
@@ -510,6 +564,9 @@ AI 对话期间（请求中 / 气泡展示 / 说话中）随机小对话与动�
   `~/.config/desktop_pet/memory/<sku>--<stem>.json`（原子写、0600、显式触发、
   只存结构化短句）；下一轮对话把记忆作为参考注入 system prompt，
   不进 `derive_allowed()`。记忆与聊天记录都按桌宠隔离，同 SKU 其它桌宠不受影响。
+- 记忆治理：桌宠空间卡片「AI → 记忆…」或桌宠右键「长期记忆…」可查看、
+  编辑、删除当前桌宠的记忆；只操作上面同一份 0600 文件，不新增状态源，
+  不碰 manifest / arbiter。
 - 独立 Agent：`agent.json` 的 `agent.enabled=true` 且
   `profiles.<name>.surface=agent_stdio` 时，对话改走子进程 JSONL；
   输出仍是 `text / emotion / action / mood_hint / remember`，
@@ -520,11 +577,43 @@ AI 对话期间（请求中 / 气泡展示 / 说话中）随机小对话与动�
 - 无 key / 断网 / 429 / 超时 / 乱码 → 静默回 idle，不弹错误气泡。
 - `mouth_dir` 已在桌面运行时消费；说话驱动嘴型（B-4）已接线（v0.2.1）：
   同族三档在说话窗口内切换预计算帧；生成式候选、心跳、滚动摘要仍未做。
-- 语音默认关：`agent.json` 的 `voice.enabled=true` 且填了 `tts` / `asr`
+- 语音默认关（面板不放开关，手改 `agent.json`）：`voice.enabled=true`
+  且填了 `tts` / `asr`
   命令才会调用；TTS 在后台线程播放不卡动画；`asr` 可用时右键出现
   「语音输入…」，识别文本复用「说句话」通道。
 - 测试：以 `pytest -q` 当前输出为准（嘴型集成测试需本地 PyQt6，
   CI 五包会 skip 该文件）。
+
+### 语音（Qwen3-TTS，可选）
+
+桌宠语音优先用本机的 Qwen3-TTS 0.6B（`Base` 做零样本克隆，`CustomVoice`
+提供 9 个内置音色），装好隔离 venv 与模型后自动启用；缺任何一项就回退到
+`agent.json → voice.tts` 配置的外部命令，再缺就只显示文本。**安装过程不自动
+联网、不进测试**，音色对话框里点「查看安装步骤…」可以看到与下面一致的命令。
+
+```bash
+# 1) 隔离 venv（默认 ~/.local/share/desktop_pet/qwen3tts-venv）
+python3 -m venv ~/.local/share/desktop_pet/qwen3tts-venv
+
+# 2) 安装推理依赖（qwen-tts 固定用 0.1.x）
+~/.local/share/desktop_pet/qwen3tts-venv/bin/pip install -U pip wheel qwen-tts soundfile modelscope
+
+# 3) 下载两份 0.6B 权重到 ~/.local/share/desktop_pet/models/
+~/.local/share/desktop_pet/qwen3tts-venv/bin/python -c "from modelscope import snapshot_download; snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-Base', local_dir=r'$HOME/.local/share/desktop_pet/models/Qwen3-TTS-12Hz-0.6B-Base')"
+~/.local/share/desktop_pet/qwen3tts-venv/bin/python -c "from modelscope import snapshot_download; snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice', local_dir=r'$HOME/.local/share/desktop_pet/models/Qwen3-TTS-12Hz-0.6B-CustomVoice')"
+```
+
+- 环境变量：`DESKTOP_PET_QWEN_TTS_VENV` 指定 venv 目录、
+  `DESKTOP_PET_QWEN_TTS_MODELS` 指定模型根目录、`DESKTOP_PET_QWEN_TIMEOUT`
+  改单句合成超时（秒，默认 180）、`DESKTOP_PET_TTS_CACHE` 改缓存目录。
+- 合成在独立子进程（`qwen_tts_worker.py`，stdin/stdout 逐行 JSON）里跑，
+  首次加载模型会慢一些；之后按句合成并缓存，同一句不再重复推理。
+- 音频播放使用系统命令 `paplay` / `ffplay` / `aplay` / `afplay`，哪个存在用哪个；
+  Linux 桌面（PulseAudio / PipeWire）与 macOS（afplay）走同一条路径。
+  Windows 暂未实测，需要自备可用的 `ffplay` 或 `afplay` 等价命令。
+- 克隆参考音频会在保存时做本地预处理（单声道 / 裁静音 / 去直流 / 峰值归一 /
+  2–30 秒），并记录真实 sha256；没有 `ffmpeg` 时非 WAV 文件按原样保存。
+  克隆真人声音必须先在音色对话框勾选授权确认。
 
 ### 本地 MCP（v0.2.2，默认关闭）
 
@@ -538,9 +627,11 @@ python3 desktop_pet/pet_window.py --sku bgy --stem bgy_001_white --mcp-stdio
 ```
 
 接 Trae：在项目根放 `.trae/mcp.json`（仓库已给示例），或在 Trae 的
-MCP 设置里填同样的 `command` / `args`。示例用 `--sku custom
---stem demo_pet_anime3_pet`，按自己的素材改；配置后 Trae 拉起的就是这只
-桌宠进程，Trae 可通过 `notify_bubble` 让它冒气泡 / 切表情。
+MCP 设置里填同样的 `command` / `args`。示例里脚本路径写成
+`${REPO_ROOT}/desktop_pet/pet_window.py` 作占位：clone 后请换成自己的项目根
+（`REPO_ROOT` 只是占位名，不是所有 MCP 客户端都会展开环境变量）；
+`--sku custom --stem demo_pet_anime3_pet` 按自己的素材改。配置后 Trae 拉起的
+就是这只桌宠进程，Trae 可通过 `notify_bubble` 让它冒气泡 / 切表情。
 注意 MCP 进程与桌宠同生共死：Trae 断开时桌宠会一起退出。
 
 - 工具：`get_health` / `get_allowed` / `get_manifest_item` /

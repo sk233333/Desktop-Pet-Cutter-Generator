@@ -66,15 +66,18 @@ loopback；不监听 `0.0.0.0`，不做公网 / 云转发。
 
 ## 3. Q2 工具白名单（已拍板）
 
-只暴露「只读 + 候选」，不暴露落盘与执行：
+当前实际白名单共 6 个：v0.2.2 的 5 个工具，加上 2026-11-23 授权新增且默认关闭的 `ask_pet`；只暴露「只读 + 候选 + 通知 + 受控问答」，不暴露落盘与执行：
 
 | 工具 | 入参 | 出参 | 副作用 |
 |---|---|---|---|
 | `get_health` | 无 | 开关状态 / SKU / 版本 | 无 |
 | `get_allowed` | 无 | `derive_allowed()` 当前结果 | 无 |
 | `get_manifest_item` | `stem`（可选） | 单个 item 的白名单字段 | 只读、路径锁 SKU 目录 |
-| `propose_candidate` | 有限字段 | 候选摘要 + `validate_manifest` 结果 | **不落盘**、默认零勾选 |
+| `propose_candidate` | 有限字段 | 规范化候选、`persisted: false`、`requires_user_confirm: true` | **不落盘** |
 | `notify_bubble` | `text` / `emotion` / `mood_hint` | 是否被 arbiter 接受 | 只写 `bubble` / `expr` 通道 |
+| `ask_pet` | `question` / `timeout_ms`（可选） | 桌宠答复或错误 | 需 `chat.enabled=true` 且 `mcp.allow_ask=true`；可能调用对话服务、产生气泡、聊天记录和用量 |
+
+`notify` 是内部窄协议方法，不是 `tools/list` 的工具名；`tools/call` 对未知工具回 `-32601`。
 
 明确不暴露：`commit_changes`、任意文件读写、`exec` / shell、动作分发、
 memory 写入、审批通过。L3 用户脚本边界（只认四函数、不 exec 顶层、
@@ -154,7 +157,7 @@ printf '{"id":1,"method":"tools/list"}\n' \
       --asset desktop_pet/assets/custom/bgy_001_pet.png --mcp-stdio
 ```
 
-- `tools/list` 回五个白名单工具；`get_health` 回 `protocol` / `sku` /
+- 当时 `tools/list` 回五个白名单工具（当前六工具清单见 §3）；`get_health` 回 `protocol` / `sku` /
   开关状态；`notify_bubble` 回 `delivered: true`；
 - `stdout` 只有协议行；`[manifest]` / `[mcp]` 等日志全在 `stderr`；
 - 无监听端口、无网络 socket（Qt 事件循环自用的未命名 Unix socketpair 不计）；

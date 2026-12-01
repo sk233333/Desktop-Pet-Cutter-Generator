@@ -56,6 +56,14 @@ def test_chat_worker_persists_turn():
     assert "append_turn(pet_key(self.sku, self.stem), user" in src
 
 
+def test_save_turn_uses_module_level_imports_only():
+    """launch.py 平铺运行时，方法内的相对导入会抛 ImportError 导致不落盘。"""
+    src = _src("chat_worker.py")
+    body = src.split("def _save_turn", 1)[1].split("def run", 1)[0]
+    assert "from ." not in body
+    assert "from chat_history_store" not in body
+
+
 def test_history_windows_are_wired():
     ui = _src("chat_history_ui.py")
     assert "class ChatHistoryWindow(QWidget)" in ui
@@ -65,7 +73,7 @@ def test_history_windows_are_wired():
     assert 'QPushButton("删除选中")' in ui
     assert "delete_turns(sku, picked)" in ui
     app = _src("ui_app.py")
-    assert '("聊天记录…", self._open_history)' in app
+    assert '("聊天记录…", self._open_history)' not in app
     assert "def _open_chat_history(self" in app
     pet = _src("pet_window.py")
     assert 'menu.addAction("聊天记录…")' in pet

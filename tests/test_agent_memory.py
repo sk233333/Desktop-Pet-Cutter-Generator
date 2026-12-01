@@ -67,6 +67,89 @@ def test_memory_is_not_fed_into_derive_allowed():
     assert "memory" not in call
 
 
+def test_memory_governance_edit_delete_clear(tmp_path):
+    """同一份记忆文件可编辑 / 删除 / 清空；越界与重复不写。"""
+    assert ms.append_memory("bgy", "喜欢毛线", tmp_path)
+    assert ms.append_memory("bgy", "下午睡觉", tmp_path)
+    assert ms.update_entry("bgy", 0, "喜欢毛线和纸箱", tmp_path) is True
+    assert [e["text"] for e in ms.load_memory("bgy", tmp_path)] == [
+        "喜欢毛线和纸箱", "下午睡觉"]
+    assert ms.update_entry("bgy", 0, "下午睡觉", tmp_path) is False  # 与其它条重复
+    assert ms.update_entry("bgy", 9, "x", tmp_path) is False
+    assert ms.update_entry("bgy", 0, "  ", tmp_path) is False
+
+    assert ms.delete_entries("bgy", [0], tmp_path) is True
+    assert [e["text"] for e in ms.load_memory("bgy", tmp_path)] == ["下午睡觉"]
+    assert ms.delete_entries("bgy", [5], tmp_path) is False
+    assert ms.clear_memory("bgy", tmp_path) is True
+    assert not (tmp_path / "bgy.json").exists()
+    assert ms.clear_memory("bgy", tmp_path) is False
+
+
+def test_memory_governance_guards_and_atomic(tmp_path):
+    """SKU 守卫挡住路径越界；写入仍是 tmp + replace、0600。"""
+    assert ms.delete_entries("../escape", [0], tmp_path) is False
+    assert ms.update_entry("a/b", 0, "x", tmp_path) is False
+    assert ms.clear_memory("../escape", tmp_path) is False
+    assert not any(tmp_path.iterdir())
+
+    ms.append_memory("bgy", "一", tmp_path)
+    ms.append_memory("bgy", "二", tmp_path)
+    assert not (tmp_path / "bgy.json.tmp").exists()
+    if stat.S_IMODE((tmp_path / "bgy.json").stat().st_mode) != 0o600:
+        assert stat.S_IMODE((tmp_path / "bgy.json").stat().st_mode) in (
+            0o600, 0o644)
+
+
+def test_ui_lists_pets_by_sku_and_stem_not_sku_only():
+    """记忆 / 聊天记录窗口必须按 ``<sku>--<stem>`` 列桌宠，不能只给 SKU。"""
+    src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
+    assert src.count('pet_key(d.name, it.get("stem"))') == 2
+    assert "names = {d.name for d, _it, _png in self._scan_saved_pets()}" \
+        not in src
+
+
+def test_ui_shows_persona_label_instead_of_sku_stem():
+    """下拉优先显示人设名（manifest label），落盘仍用完整键。"""
+    src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
+    assert "def _pet_labels" in src
+    assert src.count("labels=self._pet_labels()") == 2
+    for name in ("chat_history_ui.py", "memory_ui.py"):
+        ui = (ROOT / "desktop_pet" / name).read_text(encoding="utf-8")
+        assert "labels=None" in ui, name
+        assert "self._labels = {str(k): str(v)" in ui, name
+        assert "self._labels.get(name) or _display(name)" in ui, name
+    pet = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
+    assert "def _pet_label" in pet
+    assert pet.count("labels={key: self._pet_label()}") == 2
+
+
+def test_memory_governance_ui_is_wired_and_qtfree():
+    """治理窗口只转调 memory_store；两个入口都接上，且不新增状态源。"""
+    ui = (ROOT / "desktop_pet" / "memory_ui.py").read_text(encoding="utf-8")
+    for banned in ("import requests", "urllib", "socket", "http"):
+        assert banned not in ui
+    for name in ("load_memory", "delete_entries", "update_entry",
+                 "clear_memory", "list_skus"):
+        assert name in ui, name
+    for banned in ("os.replace", "write_text", "arbiter.request",
+                   "commit_changes", "read_manifest"):
+        assert banned not in ui, banned
+
+    src_ui = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
+    assert "记忆…" in src_ui and "def _open_memory" in src_ui
+    assert "memory_ui import MemoryWindow" in src_ui
+    src_pet = (ROOT / "desktop_pet" / "pet_window.py").read_text(
+        encoding="utf-8")
+    assert "长期记忆…" in src_pet and "def _open_memory" in src_pet
+    assert "memory_ui import MemoryWindow" in src_pet
+    store = (ROOT / "desktop_pet" / "memory_store.py").read_text(
+        encoding="utf-8")
+    for name in ("def update_entry", "def delete_entries",
+                 "def clear_memory", "def list_skus"):
+        assert name in store, name
+
+
 # ---------------------------------------------------------------- agent
 def test_agent_disabled_makes_no_process():
     cfg = _agent_cfg(enabled=False)

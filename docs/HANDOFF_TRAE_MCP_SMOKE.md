@@ -31,7 +31,7 @@ python3 desktop_pet/pet_window.py \
 
 | 请求 | 回包摘要 |
 |---|---|
-| `tools/list` | 五个白名单工具：`get_health` / `get_allowed` / `get_manifest_item` / `propose_candidate` / `notify_bubble` |
+| `tools/list` | 当时的五个白名单工具：`get_health` / `get_allowed` / `get_manifest_item` / `propose_candidate` / `notify_bubble`（当前清单见 [HANDOFF_MCP_OFFICE.md §3](HANDOFF_MCP_OFFICE.md)） |
 | `tools/call get_manifest_item` | `stem=bgy_001_pet`，`files=[bgy_001_pet.png, bgy_001_pet.webp]`，`mouth_level=null`（真实 v1 manifest，只回 basename） |
 | `tools/call notify_bubble` | `{"delivered": true}`（投递确认，不含用户是否点击） |
 

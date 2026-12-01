@@ -931,6 +931,7 @@ class AIPanelDialog(QDialog):
         root.addWidget(sub)
 
         root.addWidget(self._build_chat(), 1)
+        root.addWidget(self._build_web_search())
         root.addWidget(self._build_switches())
         root.addWidget(self._build_tools())
         self._refresh_status()
@@ -1019,6 +1020,120 @@ class AIPanelDialog(QDialog):
         self._build_advanced(lay, cfg_chat)
         self._refresh_saved_profiles()
         return box
+
+    def _build_web_search(self) -> QGroupBox:
+        """联网搜索接口：地址 / 环境变量 / key / 条数 + 测试，和对话模型同一套写法。"""
+        try:
+            from .chat_contract import load_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config
+        try:
+            from . import web_search
+        except ImportError:
+            import web_search
+        conf = web_search.config(load_agent_config())
+        box = QGroupBox("联网搜索（可选）")
+        lay = QVBoxLayout(box)
+        hint = QLabel("给桌宠和会议提供网页检索；所有接口共用同一份，"
+                      "默认让模型自己决定搜不搜。开关按桌宠在"
+                      "「AI → 联网检索（本地）」里设置，默认关。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #7b8798;")
+        lay.addWidget(hint)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        self.web_endpoint = QLineEdit(str(conf.get("endpoint") or ""))
+        self.web_endpoint.setPlaceholderText("https://…/v1/web-search")
+        self.web_keyenv = QLineEdit(str(conf.get("key_env") or "BOCHA_API_KEY"))
+        self.web_count = QSpinBox()
+        self.web_count.setRange(1, web_search.MAX_RESULTS)
+        self.web_count.setValue(int(conf.get("max_results") or 5))
+        self.web_count.setSuffix(" 条")
+        self.web_key = QLineEdit()
+        self.web_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.web_key.setPlaceholderText("可选：API Key（存本地 0600 密钥文件）")
+        grid.addWidget(self.web_endpoint, 0, 0, 1, 3)
+        grid.addWidget(self.web_keyenv, 1, 0)
+        grid.addWidget(self.web_count, 1, 1)
+        grid.addWidget(self.web_key, 2, 0, 1, 3)
+        lay.addLayout(grid)
+        row = QHBoxLayout()
+        btn_save = QPushButton("保存搜索配置")
+        btn_save.clicked.connect(self._save_web_search)
+        row.addWidget(btn_save)
+        btn_test = QPushButton("测试搜索")
+        btn_test.clicked.connect(self._test_web_search)
+        row.addWidget(btn_test)
+        self.web_status = QLabel("")
+        self.web_status.setWordWrap(True)
+        self.web_status.setStyleSheet("color: #7b8798;")
+        row.addWidget(self.web_status, 1)
+        lay.addLayout(row)
+        env = str(conf.get("key_env") or "BOCHA_API_KEY")
+        key_file = str(conf.get("key_file") or "")
+        if os.environ.get(env, "").strip():
+            self.web_status.setText(f"环境变量 {env} 已设置，优先于本地密钥文件")
+        elif key_file:
+            self.web_status.setText("已保存本地密钥；留空不改")
+        self._web_worker = None
+        return box
+
+    def _save_web_search(self, silent: bool = False) -> bool:
+        try:
+            from . import web_search
+        except ImportError:
+            import web_search
+        endpoint = self.web_endpoint.text().strip()
+        if not endpoint:
+            if not silent:
+                QMessageBox.warning(self, "联网搜索", "请先填搜索接口地址。")
+            return False
+        try:
+            web_search.save_settings(
+                endpoint, self.web_keyenv.text().strip(),
+                self.web_count.value(), self.web_key.text().strip())
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "联网搜索", f"保存失败：{exc}")
+            return False
+        self.web_key.clear()
+        self.web_status.setText(
+            "正在测试…" if silent
+            else "已保存；密钥按环境变量 → 本地 0600 文件读取。")
+        return True
+
+    def _test_web_search(self):
+        if self._web_worker is not None:
+            return
+        if not self._save_web_search(silent=True):
+            return
+        try:
+            from .chat_contract import load_agent_config
+            from . import web_search
+        except ImportError:
+            from chat_contract import load_agent_config
+            import web_search
+        cfg = load_agent_config()
+        if not web_search.ready(cfg):
+            self.web_status.setText("还没有可用的 key：填到上面或设置环境变量")
+            return
+        web_search.clear_cache()
+        self._web_worker = _WebSearchTestWorker(cfg, "今天 新闻", self)
+        self._web_worker.ok.connect(self._on_web_ok)
+        self._web_worker.failed.connect(self._on_web_fail)
+        self._web_worker.finished.connect(self._web_done)
+        self._web_worker.start()
+
+    def _on_web_ok(self, msg: str):
+        self.web_status.setText(msg)
+
+    def _on_web_fail(self, msg: str):
+        self.web_status.setText(f"测试失败：{msg}")
+
+    def _web_done(self):
+        worker, self._web_worker = self._web_worker, None
+        if worker is not None:
+            worker.deleteLater()
 
     def _build_advanced(self, lay, cfg: dict):
         """重试 / 超时 / 本地 Agent 参数；不写 key。"""
@@ -1336,20 +1451,16 @@ class AIPanelDialog(QDialog):
         items = [
             ("对话", ("chat", "enabled"),
              "允许和桌宠对话；仍需模型接口填 base_url / model / key。"),
-            ("多模型路由", ("routing", "enabled"),
-             "按 chat / vision / reasoning 选不同模型；默认关。"),
+            ("语音回复", ("chat", "voice"),
+             "AI 回复用 Qwen3-TTS 朗读；需先在桌宠空间选好音色，默认关。"),
             ("用量记录", ("chat", "usage_log"),
              "只累计类别与估算 token；不含正文、URL、key、图名。"),
-            ("系统钥匙串", ("chat", "keyring"),
-             "可选；环境变量仍优先，0600 文件仍是兜底。"),
             ("本地 Agent 循环", ("agent", "enabled"),
              "多步工具循环；默认关，失败回 idle。"),
             ("多 Agent 配置期", ("multi_agent", "enabled"),
              "配置期扇出出报告；不进运行时。"),
             ("云办公", ("cloud", "enabled"),
              "仍需 consent + https + key_env 四项才就绪。"),
-            ("语音", ("voice", "enabled"),
-             "TTS / ASR 外部命令；默认关。"),
         ]
         for index, (label, path, tip) in enumerate(items):
             cb = QCheckBox(label)
@@ -1394,18 +1505,9 @@ class AIPanelDialog(QDialog):
         box = QGroupBox("AI 功能")
         grid = QGridLayout(box)
         specs = [
-            ("模型接口…", self._open_model),
-            ("AI 生成参数…", self._open_motion),
-            ("AI 标注报告…", self._open_annotate),
-            ("用量统计…", self._show_usage),
-            ("密钥来源…", self._show_keys),
-            ("聊天记录…", self._open_history),
-            ("多 Agent 扇出…", self._open_fanout),
-            ("多 Agent 讨论…", self._open_discuss),
             ("办公桌开会…", self._open_meeting_room),
-            ("表情中间帧…", self._open_expr_frames),
-            ("开会评审…", self._show_meeting),
-            ("云办公状态…", self._show_cloud),
+            ("办公专家开会…", self.owner._open_expert_meeting),
+            ("娱乐讨论（语音）…", self.owner._open_entertainment_room),
         ]
         for index, (label, slot) in enumerate(specs):
             btn = QPushButton(label)
@@ -1413,106 +1515,8 @@ class AIPanelDialog(QDialog):
             grid.addWidget(btn, index // 2, index % 2)
         return box
 
-    def _open_model(self):
-        self.owner._open_ai_model()
-        self._refresh_status()
-
-    def _open_motion(self):
-        self.owner._open_ai_motion()
-
-    def _open_annotate(self):
-        self.owner._open_ai_annotate()
-
-    def _open_fanout(self):
-        self.owner._open_multi_agent()
-
-    def _open_discuss(self):
-        self.owner._open_multi_agent_discuss()
-
     def _open_meeting_room(self):
         self.owner._open_meeting_room()
-
-    def _open_expr_frames(self):
-        self.owner._open_expr_frames()
-
-    def _show_usage(self):
-        try:
-            from .usage_meter import ledger_enabled, ledger_lines
-        except ImportError:
-            from usage_meter import ledger_enabled, ledger_lines
-        lines = ledger_lines()
-        if not lines:
-            try:
-                from .chat_contract import load_agent_config
-            except ImportError:
-                from chat_contract import load_agent_config
-            if ledger_enabled(load_agent_config()):
-                msg = "暂无用量记录；发起一轮对话后再看。"
-            else:
-                msg = ("用量记录默认关。勾选上方「用量记录」后，"
-                       "每轮对话只按类别累计。")
-            QMessageBox.information(self, "用量统计", msg)
-            return
-        QMessageBox.information(
-            self, "用量统计",
-            "\n".join(lines) + "\n\n只按类别估算，不含正文 / URL / key / 图名。")
-
-    def _open_history(self):
-        self.owner._open_chat_history()
-
-    def _show_keys(self):
-        try:
-            from .chat_contract import load_agent_config
-            from .secrets_store import key_source_report
-        except ImportError:
-            from chat_contract import load_agent_config
-            from secrets_store import key_source_report
-        rep = key_source_report(load_agent_config())
-        names = {"env": "环境变量", "keyring": "系统钥匙串",
-                 "file": "0600 文件", "ai_motion": "AI 生成接口本地 key",
-                 "none": "未找到"}
-        QMessageBox.information(
-            self, "密钥来源",
-            f"环境变量 {rep['env_name']}："
-            f"{'已设置' if rep['env_set'] else '未设置'}\n"
-            f"系统钥匙串：{'已启用' if rep['keyring_enabled'] else '关闭'}"
-            f"（{'可用' if rep['keyring_available'] else '未安装'}）\n"
-            f"0600 文件：{'可用' if rep['key_file_ok'] else '未就绪'}\n"
-            f"AI 生成接口 key："
-            f"{'已保存' if rep.get('ai_motion_key') else '无'}\n"
-            f"当前来源：{names.get(rep['source'], '未找到')}\n\n"
-            "只显示来源，不显示 key 内容。")
-
-    def _show_meeting(self):
-        try:
-            from .meeting import load_meeting_config, meeting_ready
-        except ImportError:
-            from meeting import load_meeting_config, meeting_ready
-        try:
-            ready = meeting_ready(load_meeting_config())
-        except Exception:
-            ready = False
-        QMessageBox.information(
-            self, "开会评审",
-            f"当前：{'已就绪' if ready else '默认关 / 未就绪'}\n\n"
-            "入口在「AI 标注报告」的报告弹窗里；配置放在\n"
-            "~/.config/desktop_pet/meeting.json。\n"
-            "全同意也只标待人工确认，任一反对标冲突。")
-
-    def _show_cloud(self):
-        try:
-            from .chat_contract import load_agent_config
-            from .cloud_office import cloud_ready
-        except ImportError:
-            from chat_contract import load_agent_config
-            from cloud_office import cloud_ready
-        cfg = load_agent_config()
-        ready = cloud_ready(cfg.get("cloud") or {})
-        QMessageBox.information(
-            self, "云办公",
-            f"当前：{'已就绪' if ready else '默认关 / 未就绪'}\n\n"
-            "需要 cloud.enabled / consent / https base_url / key_env 四项；\n"
-            "只发类别与文本，不执行办公动作，不回传确认结果。")
 
     def closeEvent(self, event):
         worker = self._worker
@@ -1663,6 +1667,33 @@ class _AISearchProbeWorker(QThread):
             self.failed.emit(f"测试异常：{exc}")
             return
         (self.ok if ok else self.failed).emit(msg)
+
+
+class _WebSearchTestWorker(QThread):
+    """联网搜索配置：后台真搜一次，验证 key 与接口是否可用。"""
+
+    ok = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, cfg, query: str, parent=None):
+        super().__init__(parent)
+        self._cfg, self._query = cfg, query
+
+    def run(self):
+        try:
+            from . import web_search
+        except ImportError:
+            import web_search
+        try:
+            rows = web_search.search(self._cfg, self._query)
+        except Exception as exc:                 # noqa: BLE001
+            self.failed.emit(str(exc)[:120] or "搜索失败")
+            return
+        if not rows:
+            self.failed.emit("接口可用，但没有返回结果")
+            return
+        title = str(rows[0].get("title") or "（无标题）")[:24]
+        self.ok.emit(f"成功：{len(rows)} 条；首条「{title}」")
 
 
 def _fmt_num(v) -> str:
@@ -3827,6 +3858,7 @@ class PetSpaceWindow(QWidget):
         self._selected: set[str] = set()
         self._pets_data: list[tuple[Path, dict, Path]] = []
         self._trash_win = None
+        self._voice_dlg = None        # 音色对话框（本窗口的子窗，关窗时要一起收掉）
         self._search_worker = None    # 联网搜索探测线程，防止被 GC
 
         root = QVBoxLayout(self)
@@ -3852,6 +3884,12 @@ class PetSpaceWindow(QWidget):
         self.btn_refresh.setFixedHeight(34)
         self.btn_refresh.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_refresh.clicked.connect(self.reload)
+        self.btn_shot = QPushButton("截图")
+        self.btn_shot.setFixedHeight(34)
+        self.btn_shot.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_shot.setToolTip(
+            "把当前界面保存成 PNG；系统截图工具抓不到本窗口时用这个")
+        self.btn_shot.clicked.connect(self.save_screenshot)
         head.addWidget(title)
         head.addSpacing(10)
         head.addWidget(self.lbl_count)
@@ -3866,6 +3904,7 @@ class PetSpaceWindow(QWidget):
         head.addWidget(self.btn_ai_chat)
         head.addWidget(self.btn_batch)
         head.addWidget(self.btn_trash)
+        head.addWidget(self.btn_shot)
         head.addWidget(self.btn_refresh)
         root.addLayout(head)
 
@@ -3906,6 +3945,25 @@ class PetSpaceWindow(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         paint_cute_backdrop(p, self.rect())
+
+    def save_screenshot(self, *_):
+        """把当前界面存成 PNG。
+
+        应用为了桌宠物理效果强制走 XWayland，部分系统截图工具抓不到这种
+        窗口；这里直接渲染控件，绕过系统截图工具。
+        """
+        default = str(Path.home() /
+                      f"桌宠空间_{time.strftime('%Y%m%d_%H%M%S')}.png")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "保存界面截图", default, "PNG 图片 (*.png)")
+        if not path:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        if not self.grab().save(path, "PNG"):
+            QMessageBox.warning(self, "截图", f"保存失败：\n{path}")
+            return
+        QMessageBox.information(self, "截图", f"已保存：\n{path}")
 
     def reload(self, *_):
         """重新扫描并重建所有卡片。"""
@@ -4017,7 +4075,7 @@ class PetSpaceWindow(QWidget):
         ai_btn.setFixedSize(36, 26)
         ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         ai_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        ai_btn.setToolTip("选择已保存接口 / 模型、改人设、查看聊天记录")
+        ai_btn.setToolTip("接口 / 模型、人设、音色、聊天记录")
         ai_btn.move(286 - 14 - 36 - 6, 20)
         ai_btn.setVisible(not self._batch)
         ai_btn.clicked.connect(
@@ -4081,7 +4139,7 @@ class PetSpaceWindow(QWidget):
         self._refresh_trash()
 
     def _ai_menu(self, out_dir: Path, item: dict, anchor):
-        """卡片右上角人设菜单：接口 / 人设 / token 上限 / 聊天记录。"""
+        """卡片右上角人设菜单：接口 / 人设 / 音色 / token 上限 / 聊天记录。"""
         try:
             from .chat_contract import (load_agent_config, pet_chat_override,
                                         pet_max_tokens)
@@ -4119,28 +4177,57 @@ class PetSpaceWindow(QWidget):
                 lambda _=False, s=sku, t=stem: self._clear_sku_profile(s, t))
         act_sku = menu.addAction("人设…")
         act_sku.setToolTip("改名字和对话人设，按 SKU 保存")
+        act_voice = menu.addAction("音色…")
+        act_voice.setToolTip("选 Qwen3-TTS 内置音色 / 参考音频与语速；桌宠说话立刻生效")
         cur_tokens = pet_max_tokens(cfg, sku, stem)
         act_tok = menu.addAction(f"限制 Token…（{cur_tokens}）")
         act_tok.setToolTip("给这只桌宠设单次回复的 token 上限")
         cur_search = bool(override.get("search", chat.get("search")))
         act_search = menu.addAction(
-            ("✓ " if cur_search else "") + "联网搜索…")
+            ("✓ " if cur_search else "") + "服务端联网…")
         act_search.setToolTip("测试当前接口是否支持服务端联网搜索；支持才开启")
+        cur_web = bool(override.get("web_search", chat.get("web_search")))
+        act_web = menu.addAction(
+            ("✓ " if cur_web else "") + "联网检索（本地）…")
+        act_web.setToolTip(
+            "先本地搜一次再把结果发给模型；多个接口共用同一份，需 web_search 配置")
+        mode_now = str(override.get("search_mode",
+                                    chat.get("search_mode")) or "tool")
+        act_mode = menu.addAction(
+            "联网模式：" + ("模型自主调用" if mode_now == "tool" else "先搜再喂")
+            + "…")
+        act_mode.setToolTip(
+            "默认模型自主调用：由模型决定是否搜，需要接口支持 tools；"
+            "先搜再喂：每次提问前固定搜一次。接口不支持 tools 时会自动退回。")
         act_hist = menu.addAction("聊天记录…")
         act_hist.setToolTip("查看 / 删除这只桌宠的本地聊天记录")
+        act_mem = menu.addAction("记忆…")
+        act_mem.setToolTip("查看 / 编辑 / 删除这只桌宠的本地长期记忆")
         act = menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
         if act == act_sku:
             self._persona_one(out_dir, item)
+        elif act == act_voice:
+            self._voice_one(out_dir, item)
         elif act == act_tok:
             self._limit_tokens(sku, stem, cur_tokens)
         elif act == act_search:
             self._toggle_search(sku, stem, cur_search)
+        elif act == act_web:
+            self._toggle_web_search(sku, stem, cur_web)
+        elif act == act_mode:
+            self._choose_search_mode(sku, stem, mode_now)
         elif act == act_hist:
             try:
                 from .chat_history_store import pet_key
             except ImportError:
                 from chat_history_store import pet_key
             self.owner._open_chat_history(pet_key(sku, stem))
+        elif act == act_mem:
+            try:
+                from .memory_store import pet_key
+            except ImportError:
+                from memory_store import pet_key
+            self.owner._open_memory(pet_key(sku, stem))
 
     def _limit_tokens(self, sku: str, stem: str, current: int):
         """只改这只桌宠的单次回复 token 上限，不动接口与人设。"""
@@ -4192,6 +4279,17 @@ class PetSpaceWindow(QWidget):
             w.deleteLater()
 
     def closeEvent(self, event):
+        # 音色对话框是窗口级模态的子窗：不主动关，主窗口关掉后它还会留在
+        # 桌面上，导致 launch.py 退不出去。
+        for name in ("_voice_dlg", "_trash_win"):
+            win = getattr(self, name, None)
+            if win is None:
+                continue
+            try:
+                win.close()
+            except RuntimeError:
+                pass
+            setattr(self, name, None)
         # 探测最长 5 秒；关窗时等它收尾，避免销毁运行中的 QThread
         w = self._search_worker
         if w is not None and w.isRunning():
@@ -4222,6 +4320,64 @@ class PetSpaceWindow(QWidget):
             "当前接口不支持联网搜索，保持关闭。\n\n"
             f"{msg}\n\n"
             "可以换用支持搜索的接口，或在 profiles 里声明 search 字段名。")
+
+    def _toggle_web_search(self, sku: str, stem: str, current: bool):
+        """本地联网检索：先搜再喂，多个接口共用同一份结果。"""
+        try:
+            from .chat_contract import load_agent_config, write_pet_web_search
+            from . import web_search
+        except ImportError:
+            from chat_contract import load_agent_config, write_pet_web_search
+            import web_search
+        if not current and not web_search.ready(load_agent_config()):
+            QMessageBox.information(
+                self, "联网检索（本地）",
+                "还没有可用的本地搜索配置。\n\n"
+                "请在 desktop_pet/agent.json 里加 web_search 段：\n"
+                '{"web_search": {"provider": "bocha", '
+                '"key_env": "BOCHA_API_KEY"}}\n\n'
+                "再把环境变量 BOCHA_API_KEY 设为博查的 key。"
+                "配置好后再点这项开启。")
+            return
+        try:
+            write_pet_web_search(sku, stem, not current)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "联网检索（本地）", f"写入失败：{exc}")
+            return
+        self.owner._log(
+            f"[桌宠空间] {sku}/{stem} 本地联网检索已"
+            f"{'关闭' if current else '开启'}")
+        if not current:
+            QMessageBox.information(
+                self, "联网检索（本地）",
+                "已为这只桌宠开启。\n"
+                "默认让模型自己决定要不要搜索；搜到的结果和来源一起发给模型，"
+                "没搜到的回合会明确说没查到，不会编数字。")
+
+    def _choose_search_mode(self, sku: str, stem: str, current: str):
+        """先搜再喂 / 模型自主调用；切换只写这只桌宠。"""
+        try:
+            from .chat_contract import write_pet_search_mode
+        except ImportError:
+            from chat_contract import write_pet_search_mode
+        items = ["模型自主调用（默认，需接口支持 tools）", "先搜再喂（稳）"]
+        choice, ok = QInputDialog.getItem(
+            self, "联网模式", "这只桌宠的联网方式：", items,
+            0 if current == "tool" else 1, False)
+        if not ok:
+            return
+        mode = "tool" if choice.startswith("模型自主") else "inject"
+        try:
+            write_pet_search_mode(sku, stem, mode)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "联网模式", f"写入失败：{exc}")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} 联网模式：{mode}")
+        if mode == "tool":
+            QMessageBox.information(
+                self, "联网模式",
+                "已切到「模型自主调用」。\n"
+                "模型会自己决定要不要搜；接口不支持 tools 时自动退回先搜再喂。")
 
     def _pick_chat_profile(self, sku: str, stem: str, name: str, entry: dict):
         """选中已保存配置：只绑当前这只桌宠，人设和其它桌宠原样保留。"""
@@ -4278,6 +4434,43 @@ class PetSpaceWindow(QWidget):
             return
         self.owner._log(f"[桌宠空间] {sku}/{stem} 名字 / 人设已保存")
         self.reload()
+
+    def _voice_one(self, out_dir: Path, item: dict):
+        """「音色」：按 SKU 保存 Qwen3-TTS 音色 / 参考音频与语速，下一条回复生效。"""
+        sku = out_dir.name
+        stem = str(item.get("stem") or "") if isinstance(item, dict) else ""
+        try:
+            from .chat_contract import load_agent_config
+            from .voice_card import load_pool, load_voice_card, save_voice_card
+            from .voice_picker_ui import VoicePickerDialog
+        except ImportError:
+            from chat_contract import load_agent_config
+            from voice_card import load_pool, load_voice_card, save_voice_card
+            from voice_picker_ui import VoicePickerDialog
+        dlg = VoicePickerDialog(self, sku, load_voice_card(sku, stem=stem),
+                                load_pool(), load_agent_config())
+        self._voice_dlg = dlg          # 非模态：主窗口右上角 X 仍能关掉 launch
+
+        def _save():
+            values = dlg.values()
+            try:
+                save_voice_card(sku, stem=stem, **values)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "音色", f"保存失败：{exc}")
+                return
+            detail = (f"参考音频 {values['ref_audio']}"
+                      if values["mode"] == "clone" else
+                      f"内置音色 {values['speaker_id']}")
+            self.owner._log(
+                f"[桌宠空间] {sku}/{stem or '-'} 音色 = {detail}，语速 "
+                f"{values['rate']:.2f}，语言 {values['lang']}")
+
+        dlg.accepted.connect(_save)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _edit_one(self, out_dir: Path, item: dict):
         """「修改」：把桌宠还原到主界面画布，改完点竖条保存就覆盖原素材。"""
@@ -4507,6 +4700,9 @@ class LaunchUI(QWidget):
         self._space_locked = False
         self._pets_locked = False
         self._pets_visible_before: list[PetWindow] = []
+        # AI / 会议类窗口改用非模态：主窗口右上角 X 不会被 exec() 的模态锁住
+        self._tool_dialogs: list[QDialog] = []
+        self._closing = False
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
@@ -5228,10 +5424,70 @@ class LaunchUI(QWidget):
             self.sp_hair_speed.spin.setFocus(Qt.FocusReason.OtherFocusReason)
             self.sp_hair_speed.spin.selectAll()
 
+    def _show_tool_dialog(self, dlg: QDialog):
+        """非模态打开 AI / 会议窗口，主窗口随时能用右上角 X 退出。
+
+        以前用 ``exec()`` 是应用级模态，AI 助手一开，主窗口（launch.py）
+        的关闭按钮就点不动。改成 ``show()`` 后主窗口保持可用；因为收不到
+        ``WindowBlocked``，桌宠改由 ``_tool_dialogs`` 计数主动隐藏。
+        """
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._tool_dialogs = [d for d in self._tool_dialogs
+                              if self._dialog_alive(d)]
+        self._tool_dialogs.append(dlg)
+        dlg.destroyed.connect(lambda _o=None, d=dlg: self._drop_tool_dialog(d))
+        self._sync_pet_visibility()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    @staticmethod
+    def _dialog_alive(dlg) -> bool:
+        try:
+            dlg.windowTitle()
+            return True
+        except RuntimeError:          # Qt 对象已销毁
+            return False
+
+    def _drop_tool_dialog(self, dlg):
+        self._tool_dialogs = [d for d in self._tool_dialogs if d is not dlg]
+        self._sync_pet_visibility()
+
+    def closeEvent(self, event):
+        """关主窗口前先收掉非模态工具窗，避免它们把程序挂在后台。"""
+        self._closing = True
+        for dlg in list(self._tool_dialogs):
+            try:
+                dlg.close()
+            except RuntimeError:
+                pass
+        self._tool_dialogs = []
+        # 桌宠空间 / 回收箱是独立顶层窗，不关掉会一直留着（音色窗是它们的子窗）
+        for name in ("_space_win", "_trash_win"):
+            win = getattr(self, name, None)
+            if win is None:
+                continue
+            try:
+                win.close()
+            except RuntimeError:
+                pass
+            setattr(self, name, None)
+        # 工具窗关完；若之前有桌宠在跑，恢复显示，避免留下看不见的进程
+        self._closing = False
+        self._sync_pet_visibility()
+        super().closeEvent(event)
+
     def _open_ai_panel(self):
         """AI 图标：对话、模型接口、开关与工具集中入口。"""
+        old = getattr(self, "_ai_panel", None)
+        if old is not None and self._dialog_alive(old) and old.isVisible():
+            old.raise_()
+            old.activateWindow()
+            return
         dlg = AIPanelDialog(self)
-        dlg.exec()
+        self._ai_panel = dlg
+        dlg.destroyed.connect(lambda *_: setattr(self, "_ai_panel", None))
+        self._show_tool_dialog(dlg)
 
     def _open_ai_model(self):
         """齿轮旁的 AI：模型接口（地址 / 模型 ID / 密钥），保存到本地配置。"""
@@ -5317,13 +5573,27 @@ class LaunchUI(QWidget):
         out.sort(key=lambda t: t[2].stat().st_mtime, reverse=True)  # 新生成的排前面
         return out
 
-    def _history_skus(self) -> list[str]:
-        """已知 SKU：桌宠空间里的 + 本地已有聊天记录的。"""
+    def _pet_labels(self) -> dict[str, str]:
+        """落盘键 → 用户在人设里改过的显示名（manifest ``label``）。"""
         try:
-            from .chat_history_store import list_skus
+            from .memory_store import pet_key
         except ImportError:
-            from chat_history_store import list_skus
-        names = {d.name for d, _it, _png in self._scan_saved_pets()}
+            from memory_store import pet_key
+        labels = {}
+        for d, it, _png in self._scan_saved_pets():
+            stem = str(it.get("stem") or "")
+            key = pet_key(d.name, stem)
+            labels[key] = str(it.get("label") or stem or key)
+        return labels
+
+    def _history_skus(self) -> list[str]:
+        """已知桌宠键：桌宠空间里的（``sku--stem``）+ 本地已有聊天记录的。"""
+        try:
+            from .chat_history_store import list_skus, pet_key
+        except ImportError:
+            from chat_history_store import list_skus, pet_key
+        names = {pet_key(d.name, it.get("stem"))
+                 for d, it, _png in self._scan_saved_pets()}
         names.update(list_skus())
         return sorted(names)
 
@@ -5340,8 +5610,42 @@ class LaunchUI(QWidget):
         except RuntimeError:      # 窗口已销毁
             win = None
         if win is None:
-            win = ChatHistoryWindow(self, self._history_skus(), sku)
+            win = ChatHistoryWindow(self, self._history_skus(), sku,
+                                    labels=self._pet_labels())
             self._history_win = win
+        elif sku:
+            win.show_sku(sku)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    def _memory_skus(self) -> list[str]:
+        """已知桌宠键：桌宠空间里的（``sku--stem``）+ 本地已有记忆的。"""
+        try:
+            from .memory_store import list_skus, pet_key
+        except ImportError:
+            from memory_store import list_skus, pet_key
+        names = {pet_key(d.name, it.get("stem"))
+                 for d, it, _png in self._scan_saved_pets()}
+        names.update(list_skus())
+        return sorted(names)
+
+    def _open_memory(self, sku: str = ""):
+        """打开「长期记忆」窗口；可指定先看哪个桌宠。"""
+        try:
+            from .memory_ui import MemoryWindow
+        except ImportError:
+            from memory_ui import MemoryWindow
+        win = getattr(self, "_memory_win", None)
+        try:
+            if win is not None:
+                win.isVisible()
+        except RuntimeError:      # 窗口已销毁
+            win = None
+        if win is None:
+            win = MemoryWindow(self, self._memory_skus(), sku,
+                               labels=self._pet_labels())
+            self._memory_win = win
         elif sku:
             win.show_sku(sku)
         win.show()
@@ -5374,7 +5678,10 @@ class LaunchUI(QWidget):
 
     def _sync_pet_visibility(self):
         """设置窗口 / 模态对话框打开时藏起桌宠，关闭后只恢复原本可见的。"""
-        want_hidden = self._ui_lock_depth > 0 or self._space_locked
+        if self._closing:
+            return
+        want_hidden = (self._ui_lock_depth > 0 or self._space_locked
+                       or bool(self._tool_dialogs))
         if want_hidden and not self._pets_locked:
             self._pets_locked = True
             self._pets_visible_before = [
@@ -5417,8 +5724,6 @@ class LaunchUI(QWidget):
             self._space_locked = False
             self._sync_pet_visibility()
         return super().eventFilter(obj, event)
-        win.raise_()
-        win.activateWindow()
 
     def _refresh_space(self, *_):
         """生成 / 删除后刷新已打开的桌宠空间窗口。"""
@@ -6734,7 +7039,22 @@ class LaunchUI(QWidget):
             from .meeting_room_ui import MeetingRoomDialog
         except ImportError:
             from meeting_room_ui import MeetingRoomDialog
-        MeetingRoomDialog(self).exec()
+        self._show_tool_dialog(MeetingRoomDialog(self))
+
+    def _open_expert_meeting(self):
+        try:
+            from .meeting_room_ui import MeetingRoomDialog
+        except ImportError:
+            from meeting_room_ui import MeetingRoomDialog
+        self._show_tool_dialog(MeetingRoomDialog(self, expert=True))
+
+    def _open_entertainment_room(self):
+        """娱乐讨论（语音）：1/2/3/6/12 席 5 个场景，默认关。"""
+        try:
+            from .entertainment_room_ui import EntertainmentRoomDialog
+        except ImportError:
+            from entertainment_room_ui import EntertainmentRoomDialog
+        self._show_tool_dialog(EntertainmentRoomDialog(self))
 
     def _open_expr_frames(self):
         """表情中间帧：对当前画布素材生成过渡帧并写 manifest。"""

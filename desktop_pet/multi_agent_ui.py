@@ -8,6 +8,8 @@ Agent 来源：优先用「开会评审」的角色（各自 profile / chat 覆�
 
 from __future__ import annotations
 
+import threading
+
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget,
                              QListWidgetItem, QMessageBox, QPlainTextEdit,
@@ -17,13 +19,15 @@ try:
     from .chat_contract import NORMAL_MAX_TOKENS, clamp_max_tokens, load_agent_config
     from .chat_provider import CancelToken
     from .model_profiles import load_profiles
-    from .multi_agent_runtime import now_line
+    from .multi_agent_runtime import (MAX_AGENTS, MAX_EXPERT_CHARS, SYS_EXPERT, SYS_EXPERT_HOST,
+                                      build_expert_summary_prompt, now_line)
     from .persona_card import guard_reply, persona_block
 except ImportError:
     from chat_contract import NORMAL_MAX_TOKENS, clamp_max_tokens, load_agent_config
     from chat_provider import CancelToken
     from model_profiles import load_profiles
-    from multi_agent_runtime import now_line
+    from multi_agent_runtime import (MAX_AGENTS, MAX_EXPERT_CHARS, SYS_EXPERT, SYS_EXPERT_HOST,
+                                     build_expert_summary_prompt, now_line)
     from persona_card import guard_reply, persona_block
 
 SYS_MSG = "你是独立评审 Agent。只给结论和关键理由，不要解释过程，不要调用工具。"
@@ -32,9 +36,10 @@ SYS_DISCUSS = (
     "只有实质性分歧才反驳，不要为了不同而制造分歧，也不要复述别人的话。"
     "只给判断和关键理由，不要调用工具。")
 SYS_HOST = "你是会议主持人。只给最终结论和关键理由，不要复述过程，不要调用工具。"
-# 讨论回答至少给这么多 token：全局面板默认 120 时，推理型模型会把预算
+# 讨论回答至少给这么多 token：全局默认 512 时，推理型模型也会把预算
 # 全用在思考上，正文为空（表现为「空 / 失败」）。
 MIN_DISCUSS_TOKENS = NORMAL_MAX_TOKENS
+EXPERT_REVIEW_TIMEOUT_SECONDS = 180
 
 
 def _profile_cfg(base: dict, entry: dict) -> dict:
@@ -297,16 +302,22 @@ class DiscussWorker(QThread):
                  host: bool = False, until_done: bool = False,
                  prior_rounds: list[dict] | None = None, context: str = "",
                  resume_round: int = 0, resume_index: int = 0,
-                 carry_replies: list[dict] | None = None, parent=None):
+                 carry_replies: list[dict] | None = None,
+                 web_search: bool = False, search_query: str = "",
+                 parent=None, *, expert: bool = False,
+                 expert_review: bool = False, anonymous: bool = False):
         super().__init__(parent)
-        self.agents = list(agents)
+        self.expert_review = bool(expert_review)
+        self.anonymous = bool(anonymous)
+        self.expert = bool(expert) or self.expert_review
+        self.agents = list(agents)[:MAX_AGENTS] if self.expert else list(agents)
         self.question = question
         self.rounds = rounds
         self.max_chars = max_chars
         # 调用方显式给的上限优先；没给时保底 MIN_DISCUSS_TOKENS
         self.max_tokens = (clamp_max_tokens(max_tokens)
                            if max_tokens else None)
-        self.host = bool(host)               # agents[0] 兼任主持人
+        self.host = self.expert or bool(host)  # agents[0] 兼任主持人
         self.until_done = bool(until_done)   # 讨论到底，达成共识提前停
         # 继续讨论：已有轮次（并入结果）与上一轮观点（拼进提示词）
         self.prior_rounds = [r for r in (prior_rounds or [])
@@ -324,6 +335,10 @@ class DiscussWorker(QThread):
             self.resume_index = 0
         self.carry_replies = [r for r in (carry_replies or [])
                               if isinstance(r, dict)]
+        # 本地联网检索：桌宠会里全桌共用；专家会只补给主持总结
+        self.web_search = bool(web_search)
+        self.search_query = str(search_query or "").strip()
+        self._search_block = ""
         self._stop = False
         self._cancel = CancelToken()
 
@@ -344,7 +359,56 @@ class DiscussWorker(QThread):
                 mt = 0
             if mt < MIN_DISCUSS_TOKENS:
                 chat["max_tokens"] = MIN_DISCUSS_TOKENS
-        return dict(cfg, chat=chat)
+        if not self.expert:
+            return dict(cfg, chat=chat)
+        # 只使用本席显式接口；不路由、不继承桌宠覆盖，也不走可能执行工具的 Agent 子进程。
+        provider = str(cfg.get("provider") or "")
+        profile = dict((cfg.get("profiles") or {}).get(provider) or {})
+        if str(profile.get("surface") or "openai_chat") != "openai_chat":
+            raise ValueError("专家会议仅支持 OpenAI Chat 兼容的文本接口")
+        if (str(profile.get("auth") or "bearer") == "bearer"
+                and not (chat.get("key_env") or chat.get("key_file"))):
+            raise ValueError("专家席未指定密钥来源")
+        chat.update(search=False, json_mode="off", profile_key_only=True)
+        profile.update(json_mode="off")
+        return {"chat": chat, "provider": provider, "profiles": {provider: profile}}
+
+    def _expert_search_block(self) -> str:
+        """专家会：用本机联网配置检索一次，只补给主持总结。
+
+        不占用任何席位的对话凭据，也不把资料发给其他席位；检索失败
+        返回空串，不影响会议继续。
+        """
+        if self._search_block or self._stop:
+            return self._search_block
+        try:
+            from . import chat_contract as cc
+            from . import web_search as ws
+        except ImportError:
+            import chat_contract as cc
+            import web_search as ws
+        try:
+            base = cc.load_agent_config()
+            if not ws.ready(base):
+                return ""
+            # 会议有时限，检索控制在少量查询内，避免拖过主持总结
+            self._search_block = ws.research(
+                base, self.search_query or self.question,
+                max_queries=2, rounds=3, target=6)
+        except Exception:              # noqa: BLE001 —— 检索失败不影响会议
+            self._search_block = ""
+        return self._search_block
+
+    def _stream_expert(self, agent, prompt, sys_msg, stream_chat):
+        cfg = self._agent_cfg(agent)
+        if self._stop:
+            raise RuntimeError("已取消")
+        text = "".join(token for token in stream_chat(
+            cfg, sys_msg, [{"role": "user", "content": prompt}],
+            cancel=self._cancel) if token).strip()
+        if self._stop:
+            raise RuntimeError("已取消")
+        return cfg, text
 
     def _summarize(self, result: dict, stream_chat, record_usage):
         """主持人总结；停止后不再调用，避免继续消耗 token。"""
@@ -371,6 +435,8 @@ class DiscussWorker(QThread):
         lines.append("你是本次会议的主持人。请用两三句话给出最终统一结论；"
                      "如果仍有分歧，明确点出分歧并给出你的裁决。不要复述过程。")
         prompt = "\n".join(lines)
+        if self._search_block:
+            prompt = f"{self._search_block}\n\n{prompt}"
         cfg = self._agent_cfg(host)
         try:
             text = "".join(
@@ -391,6 +457,82 @@ class DiscussWorker(QThread):
         result["host_name"] = host["name"]
         record_usage(cfg, "meeting_host", prompt, text)
 
+    def _run_expert(self, discuss, stream_chat, record_usage):
+        start_round = self.resume_round or (self.prior_rounds[-1]["round"] + 1
+                                            if self.prior_rounds else 1)
+        offset = min(self.resume_index, len(self.agents)) if self.resume_round else 0
+        calls = 0
+
+        def seat_runner(prompt, agent, round_no):
+            nonlocal calls
+            calls += 1
+            self.step.emit(calls, agent["name"])
+            reply = {"round": round_no, "agent": agent["name"],
+                     "text": "", "error": True, "error_msg": ""}
+            try:
+                cfg, text = self._stream_expert(agent, prompt, SYS_EXPERT, stream_chat)
+                if not text:
+                    raise RuntimeError("专家发言为空")
+            except Exception as exc:
+                reply["error_msg"] = "已取消" if self._stop else str(exc)
+                self.reply.emit(reply)
+                raise
+            text = text[:max(1, min(MAX_EXPERT_CHARS, self.max_chars))]
+            reply.update(text=text, error=False)
+            self.reply.emit(reply)
+            record_usage(cfg, "meeting", prompt, text)
+            return text
+
+        def runner(prompt):
+            round_offset, index = divmod(offset + calls, len(self.agents))
+            return seat_runner(prompt, self.agents[index], start_round + round_offset)
+
+        if self.expert_review:
+            def summary_runner(prompt):
+                block = self._expert_search_block() if self.web_search else ""
+                if block:
+                    prompt = f"{block}\n\n{prompt}"
+                cfg, text = self._stream_expert(
+                    self.agents[0], prompt, SYS_EXPERT_HOST, stream_chat)
+                if text:
+                    record_usage(cfg, "meeting_host", prompt, text)
+                return text
+
+            # 续会可跳过任意已完成席；由运行时直接传本次席位与轮次。
+            return discuss(
+                self.question, self.agents, None, rounds=self.rounds,
+                max_chars=self.max_chars, should_stop=lambda: self._stop,
+                start_round=start_round, start_offset=offset, carry=self.carry_replies,
+                expert=True, prior_rounds=self.prior_rounds, expert_review=True,
+                anonymous=self.anonymous, seat_runner=seat_runner, summary_runner=summary_runner)
+
+        result = discuss(
+            self.question, self.agents, runner, rounds=self.rounds,
+            max_chars=self.max_chars, until_done=self.until_done,
+            should_stop=lambda: self._stop, start_round=start_round, start_offset=offset,
+            carry=self.carry_replies, expert=True, prior_rounds=self.prior_rounds)
+        if (not self._stop and not result.get("stopped") and calls
+                and any(r["text"] for r in result["transcript"])):
+            host = self.agents[0]
+            prompt = build_expert_summary_prompt(self.question, host, result["rounds"],
+                                                 max_chars=self.max_chars)
+            block = self._expert_search_block() if self.web_search else ""
+            if block:
+                prompt = f"{block}\n\n{prompt}"
+            try:
+                cfg, text = self._stream_expert(host, prompt, SYS_EXPERT_HOST, stream_chat)
+                if not text:
+                    raise RuntimeError("主持人总结为空")
+            except Exception as exc:
+                if not self._stop:
+                    result["host_error"] = str(exc)
+            else:
+                result.update(host_summary=text, host_name=host["name"])
+                record_usage(cfg, "meeting_host", prompt, text)
+        if self._stop:
+            result.update(reason="stopped", stopped=True)
+        return result
+
     def run(self):
         try:
             try:
@@ -401,6 +543,47 @@ class DiscussWorker(QThread):
                 from chat_provider import stream_chat
                 from multi_agent_runtime import discuss
                 from usage_meter import record_usage
+            if self.expert_review:
+                timed_out = False
+                finished = False
+                deadline_lock = threading.Lock()
+
+                def expire():
+                    nonlocal timed_out
+                    with deadline_lock:
+                        if finished or self._stop:
+                            return
+                        timed_out = self._stop = True
+                    self._cancel.cancel()
+
+                timer = threading.Timer(EXPERT_REVIEW_TIMEOUT_SECONDS, expire)
+                timer.daemon = True
+                timer.start()
+                try:
+                    result = self._run_expert(discuss, stream_chat, record_usage)
+                finally:
+                    with deadline_lock:
+                        finished = True
+                    timer.cancel()
+                if timed_out:
+                    result.update(timed_out=True, stopped=True, reason="stopped", converged=False)
+                    result.setdefault("review", {})["ready_for_human_review"] = False
+                    for key in ("host_summary", "host_name", "host_error"):
+                        result.pop(key, None)
+                self.done.emit(result)
+                return
+            if self.expert:
+                self.done.emit(self._run_expert(discuss, stream_chat, record_usage))
+                return
+            try:
+                from . import web_search as ws
+            except ImportError:
+                import web_search as ws
+            # 主持人多词检索：拆 1~3 条并行搜、按 URL 去重，全桌共用同一份
+            self._search_block = ""
+            if self.web_search and self.agents:
+                self._search_block = ws.research(
+                    self.agents[0]["cfg"], self.search_query or self.question)
             state = {"index": 0}
             count = len(self.agents) or 1
             start_round = self.resume_round or 1
@@ -421,6 +604,8 @@ class DiscussWorker(QThread):
             def runner(prompt):
                 if self._stop:
                     raise RuntimeError("已取消")
+                if self._search_block:
+                    prompt = f"{self._search_block}\n\n{prompt}"
                 call_no = state["index"]
                 state["index"] += 1
                 agent = self.agents[_position(call_no)]

@@ -29,13 +29,14 @@ def test_auth_ui_has_all_three_dialogs_and_no_state_writes():
     assert "QThread" in src
 
 
-def test_pet_window_has_two_auth_entries_and_chat_emotion_drives_expr():
+def test_pet_window_has_cloud_entry_and_no_alias_menu():
     src = PET_WINDOW.read_text(encoding="utf-8")
-    for label in ("云办公收件箱…", "表情别名表…"):
-        assert label in src
-    for method in ("_open_cloud_inbox", "_open_expr_alias"):
-        assert f"def {method}" in src
+    assert "云办公收件箱…" in src
+    assert "def _open_cloud_inbox" in src
     assert "CloudInboxDialog" in src
+    # 只读别名表已从右键菜单移除；别名模块 API 仍保留给运行时
+    assert "表情别名表…" not in src
+    assert "_open_expr_alias" not in src
     # 表情不设独立入口：对话回复的 emotion 直接交给仲裁器
     assert "AI 表情…" not in src
     assert "_open_ai_expression" not in src
@@ -45,7 +46,6 @@ def test_pet_window_has_two_auth_entries_and_chat_emotion_drives_expr():
 def test_editor_has_text_guide_and_discuss_entries():
     src = UI_APP.read_text(encoding="utf-8")
     assert "文本引导框选…" in src
-    assert "多 Agent 讨论…" in src
     assert "def _open_text_guide" in src
     assert "def _open_multi_agent_discuss" in src
     assert "TextGuideDialog" in src

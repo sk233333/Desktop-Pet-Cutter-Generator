@@ -2,8 +2,10 @@
 
 > 给 TRAE / 人工构建用。一次性把故事 / 旧卡 / 聊天片段蒸馏成 persona 卡，
 > 压完即退场。**本文件任何内容都不会进入每轮请求**；运行时只加载
-> `~/.config/desktop_pet/persona/<sku>.json`，并在 prompt 里拼几行
-> `[persona]` 段（见 `desktop_pet/persona_card.py`）。
+> `~/.config/desktop_pet/persona/<sku>.json`（人设仍按 SKU），并在 prompt 里拼几行
+> `[persona]` 段（见 `desktop_pet/persona_card.py`）。未知字段会让整张卡不加载，
+> 回默认口吻，不抛异常。人设卡不是长期记忆；长期记忆按桌宠写入
+> `~/.config/desktop_pet/memory/<sku>--<stem>.json`。
 >
 > 为什么不塞进运行时 system prompt：长提示词常驻会白花 token，还会诱发
 > 「我是按题面答的」这类元话语。优化器管「把故事削成卡」，运行时管

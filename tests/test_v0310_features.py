@@ -254,7 +254,7 @@ def test_smile_geometry_falls_back_to_joy_overlay():
 # ---------------------------------------------------------------- 入口接线
 def test_fanout_ui_is_wired_to_aipanel():
     app = _src("ui_app.py")
-    assert '("多 Agent 扇出…", self._open_fanout)' in app
+    assert '("多 Agent 扇出…", self._open_fanout)' not in app
     assert "def _open_multi_agent(self):" in app
     assert "MultiAgentDialog(self).exec()" in app
     ui = _src("multi_agent_ui.py")
@@ -266,7 +266,7 @@ def test_fanout_ui_is_wired_to_aipanel():
 
 def test_expr_frames_entry_is_wired():
     app = _src("ui_app.py")
-    assert '("表情中间帧…", self._open_expr_frames)' in app
+    assert '("表情中间帧…", self._open_expr_frames)' not in app
     assert "def _open_expr_frames(self):" in app
     assert "ExprFramesDialog(self, target).exec()" in app
     ui = _src("expr_frames_ui.py")

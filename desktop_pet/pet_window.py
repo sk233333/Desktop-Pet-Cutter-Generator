@@ -48,7 +48,7 @@ import numpy as np
 from PyQt6.QtCore import (QPoint, QPointF, QRect, Qt, QTimer,
                           pyqtSignal)
 from PyQt6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage,
-                         QPainter, QPixmap, QTransform)
+                         QPainter, QPen, QPixmap, QTransform)
 from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QGridLayout,
                              QGraphicsDropShadowEffect, QHBoxLayout,
                              QInputDialog, QLabel, QMenu, QMessageBox,
@@ -61,8 +61,8 @@ try:
     from .action_bridge import ActionBridge
     from .arbiter import Arbiter, timeline_phase
     from .ai_expression import fallback_state
-    from .chat_contract import (chat_enabled, derive_allowed, load_agent_config,
-                                partial_text)
+    from .chat_contract import (bubble_chars, chat_enabled, derive_allowed,
+                                load_agent_config, partial_text)
     from .manifest_io import active_eye_indices, read_manifest
     from .motion_cfg import load_motion, motion_cfg_path, save_motion
     from .mouth_overlay import (MouthOverlay, match_items, mouth_name,
@@ -76,8 +76,8 @@ except ImportError:  # 直接以脚本方式运行
     from action_bridge import ActionBridge
     from arbiter import Arbiter, timeline_phase
     from ai_expression import fallback_state
-    from chat_contract import (chat_enabled, derive_allowed, load_agent_config,
-                               partial_text)
+    from chat_contract import (bubble_chars, chat_enabled, derive_allowed,
+                               load_agent_config, partial_text)
     from manifest_io import active_eye_indices, read_manifest
     from motion_cfg import load_motion, motion_cfg_path, save_motion
     from mouth_overlay import (MouthOverlay, match_items, mouth_name,
@@ -400,6 +400,43 @@ class ChatComposer(QDialog):
         self.edit.setFocus()
 
 
+class _BubbleLabel(QLabel):
+    """自绘圆角底：顶层透明 QLabel 的 QSS 背景不会落像素，只能自己画。"""
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor("#ffe4b6"), 2))
+        painter.setBrush(QColor(255, 255, 255, 242))
+        painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 12, 12)
+        painter.end()
+        super().paintEvent(event)
+
+
+_ZWSP = "\u200b"
+_BREAK_AT = set(" \t\n，。！？；：、,.!?;:)]}）】」』")
+
+
+def _soft_break(text: str, inner: int, fm) -> str:
+    """给没有断点的长串按可用宽度插零宽断点，既不溢出也不留大片空白。"""
+    out, seg, width = [], "", 0
+    for ch in text:
+        if ch == "\n" or ch in _BREAK_AT or ord(ch) > 0x2E7F:
+            if seg:
+                out.append(seg)
+                seg, width = "", 0
+            out.append(ch)
+            continue
+        w = fm.horizontalAdvance(ch)
+        if seg and width + w > inner:
+            out.append(seg + _ZWSP)
+            seg, width = "", 0
+        seg += ch
+        width += w
+    out.append(seg)
+    return "".join(out)
+
+
 class PetWindow(QWidget):
     # MCP 的 notify 从 stdio 线程进来；用信号排队到 GUI 线程再碰 arbiter。
     mcp_event = pyqtSignal(object)
@@ -431,6 +468,8 @@ class PetWindow(QWidget):
             for lvl, ov in self._mouth_set.items()}
         self._speak_until = 0.0
         self._tts_worker = None
+        self._pending_voice_text = ""   # 等音频开始才弹气泡的回复正文
+        self._voice_bubble_shown = False
         self._asr_worker = None
         # B-2：smile 走配置期独立覆盖层，不依赖 ExprBank 贴片
         self._smile = self._load_smile_overlay(item)
@@ -553,10 +592,17 @@ class PetWindow(QWidget):
                 except ImportError:
                     from expr_state import STATES
                 has_bank = asset.expr_bank() is not None
+                registry = dict(self.actions.registry) if self.actions else {}
+                # 对话默认不碰 launch:*：模型看到「打开计算器」会拿它当答案，
+                # 而这条动作 confirm=false，会在用户没同意时直接拉起程序。
+                chat_cfg = (self._chat_cfg or {}).get("chat") or {}
+                if not chat_cfg.get("allow_launch"):
+                    registry = {k: v for k, v in registry.items()
+                                if not str(k).startswith("launch:")}
                 self.chat_allowed = derive_allowed(
                     self.sku,
                     STATES if has_bank else ("normal",),
-                    self.actions.registry if self.actions else {},
+                    registry,
                     getattr(asset, "effects_cfg", None),
                 )
             except Exception:
@@ -873,7 +919,7 @@ class PetWindow(QWidget):
                 src, pm = self.base_rgba, self._compose_group_blink(active)
                 key = ("gblink", tuple(sorted(active.items())))
             elif self._mouth_speaking():
-                level = cycle_level(self._mouth_levels, self.elapsed)
+                level = self._speech_mouth_level()
                 src, pm = self._mouth_frames[level]
                 key = ("mouth", level)
             elif self._expr_active():
@@ -895,12 +941,37 @@ class PetWindow(QWidget):
 
     # ---------- 表情差分（半眼 / 惊讶 / 单侧眨眼） ----------
     def _mouth_speaking(self) -> bool:
-        """说话窗口内且有至少两档可切；暂停时冻结当前观感。"""
+        """说话中且至少两档可切；音频会话在场时只认播放进度。
+
+        两套驱动不同时生效：注册了 ``playback_gate`` 就完全关闭按文本 chunk
+        估算的 ``_speak_until`` 回退，避免同一张嘴被两处改。
+        """
         if self.paused:
             return False
+        gate = self._playback_gate()
+        if gate is not None:
+            return bool(self._mouth_levels) and gate.audio_active()
         busy = (self._tts_worker is not None
                 or time.monotonic() < self._speak_until)
         return should_cycle(self._mouth_levels, busy)
+
+    @staticmethod
+    def _playback_gate():
+        """当前进程注册的串行播放门禁；没有则返回 None（走文本回退）。"""
+        try:
+            from .playback_gate import active_gate
+        except ImportError:
+            from playback_gate import active_gate
+        return active_gate()
+
+    def _speech_mouth_level(self) -> str:
+        """音频在场按 ``<mark>`` / 进度取档；否则按文本估算循环。"""
+        gate = self._playback_gate()
+        if gate is not None:
+            level = gate.mouth_level(self._mouth_levels)
+            if level in self._mouth_frames:
+                return level
+        return cycle_level(self._mouth_levels, self.elapsed)
 
     def _expr_active(self) -> bool:
         """当前是否该显示表情贴片（normal 一律走原路径，保证零重影）。"""
@@ -1569,7 +1640,8 @@ class PetWindow(QWidget):
         self._press_global = None
         self._last_global = None
         if not moved:
-            # 单击：先收起气泡（外部通知的「知道了」），再跳一下 + 连眨两下
+            # 单击：先打断正在朗读的语音并收起气泡（「知道了」），再跳一下
+            self._interrupt_voice()
             self._ack_bubble()
             self._bounce(1.0)
             if self.blink_enabled:
@@ -1607,14 +1679,12 @@ class PetWindow(QWidget):
             return
         if self._bubble_lbl is None:
             # 独立置顶小窗：长回复可以换行、加宽，不会被桌宠窗口裁掉。
-            lbl = QLabel(None, Qt.WindowType.Tool
-                         | Qt.WindowType.FramelessWindowHint
-                         | Qt.WindowType.WindowStaysOnTopHint
-                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+            lbl = _BubbleLabel(None, Qt.WindowType.Tool
+                               | Qt.WindowType.FramelessWindowHint
+                               | Qt.WindowType.WindowStaysOnTopHint
+                               | Qt.WindowType.WindowDoesNotAcceptFocus)
             lbl.setStyleSheet(
-                "QLabel{background:rgba(255,255,255,240);color:#4a5568;"
-                "border:2px solid #ffe4b6;border-radius:12px;"
-                "padding:6px 12px;font-size:13px;}")
+                "QLabel{color:#4a5568;padding:6px 12px;font-size:13px;}")
             lbl.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
             lbl.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
             lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,
@@ -1623,16 +1693,31 @@ class PetWindow(QWidget):
             lbl.hide()
             self._bubble_lbl = lbl
         lbl = self._bubble_lbl
-        lbl.setText(text)
+        lbl.ensurePolished()               # 先套上 QSS 的 13px 字号再量
         fm = lbl.fontMetrics()
+        pad_x = 24 + 4                     # QSS 左右内边距 + 2px 边框
         ideal = max((fm.horizontalAdvance(line)
-                     for line in text.splitlines()) or [0]) + 30
-        lbl.setFixedWidth(int(max(120, min(320, ideal))))
-        lbl.adjustSize()
+                     for line in text.split("\n")) or [0]) + pad_x + 4
+        width = int(max(48, min(320, ideal)))
+        inner = max(1, width - pad_x)
+        shown = _soft_break(text, inner, fm)
+        lbl.setText(shown)
+        # 高度按换行后的实际行数算，不依赖 heightForWidth（它会沿用上一次
+        # 固定尺寸的缓存，长回复之后再说短句，框缩不回去）。
+        height = 12 + 4
+        for line in shown.split("\n"):
+            rect = fm.boundingRect(QRect(0, 0, inner, 100000),
+                                   int(Qt.TextFlag.TextWordWrap),
+                                   line or " ")
+            height += max(fm.height(), rect.height())
+        lbl.setFixedSize(width, height)
         self._place_bubble()
         lbl.show()
         lbl.raise_()
-        self._bubble_timer.start(max(800, int(hold_ms)))
+        if hold_ms and int(hold_ms) > 0:
+            self._bubble_timer.start(max(800, int(hold_ms)))
+        else:
+            self._bubble_timer.stop()   # 0 = 常驻，等语音结束再收
 
     def _place_bubble(self):
         """把气泡放到主体上方；顶部放不下就翻到下方，并夹在屏幕内。"""
@@ -1840,14 +1925,6 @@ class PetWindow(QWidget):
 
         CloudInboxDialog(self, cfg=cfg, executor=_executor).exec()
 
-    def _open_expr_alias(self):
-        """AUTH-03：只读别名表与归一测试；不新增 STATES。"""
-        try:
-            from .auth_ui import ExprAliasDialog
-        except ImportError:
-            from auth_ui import ExprAliasDialog
-        ExprAliasDialog(self).exec()
-
     def _open_usage_panel(self):
         """用量统计：只读类别累计；默认关时给开启提示。"""
         try:
@@ -1928,8 +2005,14 @@ class PetWindow(QWidget):
         随机小对话（idle bubble）与动作反馈在此期间一律让路，避免顶掉对话。
         """
         return (self._chat_worker is not None
+                or self._tts_worker is not None
                 or time.monotonic() < self._chat_active_until
                 or time.monotonic() < self._speak_until)
+
+    def _voice_reply_on(self) -> bool:
+        """AI 回复是否朗读：``agent.json`` 的 ``chat.voice``，默认关。"""
+        chat = self._chat_cfg.get("chat") if isinstance(self._chat_cfg, dict) else {}
+        return isinstance(chat, dict) and chat.get("voice") is True
 
     def _hold_chat_window(self, seconds: float = 6.5):
         """把 AI 对话窗口向后推；与 6s 聊天气泡对齐并留一点余量。"""
@@ -1960,6 +2043,20 @@ class PetWindow(QWidget):
     def _composer_closed(self, *_):
         self._composer = None
 
+    def _pet_label(self) -> str:
+        """这张素材在人设里改过的显示名（manifest ``label``）；读不到就用 stem。"""
+        try:
+            src = getattr(self.asset, "source", None)
+            if src is not None:
+                mp = Path(src).parent / "manifest.json"
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                for it in data.get("items") or []:
+                    if str(it.get("stem") or "") == self.stem:
+                        return str(it.get("label") or self.stem)
+        except (OSError, ValueError, TypeError):
+            pass
+        return str(self.stem or "桌宠")
+
     def _open_chat_history(self):
         """打开这只桌宠的聊天记录窗口（窗口模块单独放，避免循环导入）。"""
         try:
@@ -1978,8 +2075,34 @@ class PetWindow(QWidget):
             win = None
         key = pet_key(self.sku, self.stem)
         if win is None:
-            win = ChatHistoryWindow(self, [key], key)
+            win = ChatHistoryWindow(self, [key], key,
+                                    labels={key: self._pet_label()})
             self._history_win = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    def _open_memory(self):
+        """打开这只桌宠的长期记忆窗口；只操作同一份 0600 文件，不扩状态源。"""
+        try:
+            from .memory_store import pet_key
+        except ImportError:
+            from memory_store import pet_key
+        try:
+            from .memory_ui import MemoryWindow
+        except ImportError:
+            from memory_ui import MemoryWindow
+        win = getattr(self, "_memory_win", None)
+        try:
+            if win is not None:
+                win.isVisible()
+        except RuntimeError:      # 窗口已销毁
+            win = None
+        key = pet_key(self.sku, self.stem)
+        if win is None:
+            win = MemoryWindow(self, [key], key,
+                               labels={key: self._pet_label()})
+            self._memory_win = win
         win.show()
         win.raise_()
         win.activateWindow()
@@ -2030,8 +2153,12 @@ class PetWindow(QWidget):
         self._chat_buf += token
         self._hold_chat_window()
         self._mark_speaking(0.8)
+        if self._voice_reply_on():
+            return                     # 语音模式：等音频开始再弹气泡
         # 流式内容是 JSON 原文，只把 text 字段的已到达部分冒进气泡
-        self._bubble((partial_text(self._chat_buf) or "…")[-60:], hold_ms=2000)
+        text = partial_text(self._chat_buf) or "…"
+        # 从头显示、按 bubble_chars 截断；用尾部切片会让前面的字不断被顶掉。
+        self._bubble(text[:bubble_chars(self._chat_cfg)], hold_ms=2000)
 
     def _chat_on_done(self, reply: dict):
         r = reply if isinstance(reply, dict) else {}
@@ -2040,18 +2167,12 @@ class PetWindow(QWidget):
         self._set_overlay_hint(r.get("mood_hint"))
         self.arbiter.request("interaction", "expr", emotion, 3000)
         if text:
-            chat = self._chat_cfg.get("chat") or {}
-            try:
-                fixed = int(chat.get("bubble_hold_ms") or 0)
-            except (TypeError, ValueError):
-                fixed = 0
-            # 0 = 按字数自动：短句 3s 起，长回复最多 12s。
-            hold = fixed if fixed > 0 else min(
-                12000, max(3000, 2000 + 90 * len(text)))
-            self.arbiter.request("interaction", "bubble", text, hold)
-            self._chat_bubble_text = text
-            # 先占住对话窗口，再做动作：动作反馈不能把这句话顶掉
-            self._hold_chat_window(hold / 1000.0 + 0.5)
+            self._pending_voice_text = text
+            self._voice_bubble_shown = False
+            if not (self._voice_reply_on() and self._start_speak(text)):
+                # 语音关 / 没装好 / 没有音色：照旧直接弹文字气泡
+                self._pending_voice_text = ""
+                self._show_reply_bubble(text)
         self._chat_streaming = False
         action = str(r.get("action") or "none")
         if action != "none" and self.actions is not None:
@@ -2080,7 +2201,21 @@ class PetWindow(QWidget):
                 pass
         if text:
             self._mark_speaking(min(12.0, 0.06 * len(text) + 0.6))
-            self._start_speak(text)
+
+    def _show_reply_bubble(self, text: str):
+        """把一条回复文字放进气泡；时长按 ``bubble_hold_ms`` 或字数。"""
+        chat = self._chat_cfg.get("chat") or {}
+        try:
+            fixed = int(chat.get("bubble_hold_ms") or 0)
+        except (TypeError, ValueError):
+            fixed = 0
+        # 0 = 按字数自动：短句 3s 起，长回复最多 12s。
+        hold = fixed if fixed > 0 else min(
+            12000, max(3000, 2000 + 90 * len(text)))
+        self.arbiter.request("interaction", "bubble", text, hold)
+        self._chat_bubble_text = text
+        # 先占住对话窗口，再做动作：动作反馈不能把这句话顶掉
+        self._hold_chat_window(hold / 1000.0 + 0.5)
 
     def _mark_speaking(self, seconds: float):
         """把说话窗口向后推；chunk / done / TTS 都只延长，不提前截断。"""
@@ -2092,22 +2227,81 @@ class PetWindow(QWidget):
             self._speak_until = max(self._speak_until,
                                     time.monotonic() + seconds)
 
-    def _start_speak(self, text: str):
-        """TTS 放后台线程：subprocess 不占 GUI 线程，嘴型窗口由 worker 兜住。"""
-        if self._tts_worker is not None or not tts_ready(self._chat_cfg):
-            return
+    def _start_speak(self, text: str) -> bool:
+        """说话放后台线程：优先用这张 SKU 的音档，没音档时回退外部 TTS。
+
+        只有 ``chat.voice=true`` 才会朗读；返回是否真的启动了朗读线程。
+        """
+        if not self._voice_reply_on() or self._tts_worker is not None:
+            return False
+        try:
+            from .voice_card import load_voice_card
+        except ImportError:
+            from voice_card import load_voice_card
+        card = (load_voice_card(self.sku, stem=getattr(self, "stem", ""))
+                if self.sku else None)
+        if card is None and not tts_ready(self._chat_cfg):
+            return False
         try:
             from .chat_worker import SpeakWorker
         except ImportError:
             from chat_worker import SpeakWorker
-        w = SpeakWorker(self._chat_cfg, text)
+        w = SpeakWorker(self._chat_cfg, text, card=card)
+        w.started.connect(self._on_speak_started)
         w.done.connect(self._on_speak_done)
         self._tts_worker = w
         _keep_voice_worker(w)
         w.start()
+        return True
+
+    def _on_speak_started(self):
+        """音频真正开始：这时才弹出回复气泡，并常驻到语音结束。"""
+        text = self._pending_voice_text
+        if not text:
+            return
+        self._voice_bubble_shown = True
+        self._chat_bubble_text = text
+        self._bubble(text, hold_ms=0)
 
     def _on_speak_done(self, ok: bool):
-        self._tts_worker = None
+        worker = self.sender()
+        if self._tts_worker is worker or self._tts_worker is None:
+            self._tts_worker = None
+        text, self._pending_voice_text = self._pending_voice_text, ""
+        if not text:
+            return                     # 已被左键打断
+        if self._voice_bubble_shown:
+            if ok:
+                QTimer.singleShot(500, self._end_voice_bubble)
+            else:
+                # 出过声但中途失败：转成普通气泡，别让它 0.5s 就消失
+                self._end_voice_bubble()
+                self._show_reply_bubble(text)
+        else:
+            # 没能出声（没装好 / 没播放器）：退回普通文字气泡
+            self._show_reply_bubble(text)
+
+    def _end_voice_bubble(self):
+        """语音结束 0.5s 后收起回复气泡。"""
+        self._voice_bubble_shown = False
+        self._chat_bubble_text = ""
+        self._last_bubble = ""
+        self._arbiter_bubble_clear()
+
+    def _arbiter_bubble_clear(self):
+        self.arbiter.request("interaction", "bubble", "", 0)
+        self._hide_bubble()
+
+    def _interrupt_voice(self):
+        """左键打断：停掉正在播放的语音并收起回复气泡。"""
+        worker, self._tts_worker = self._tts_worker, None
+        if worker is not None:
+            try:
+                worker.stop()
+            except Exception:          # noqa: BLE001 —— 打断失败不影响关框
+                pass
+        self._pending_voice_text = ""
+        self._voice_bubble_shown = False
 
     # ---------- 语音输入（ASR，默认关） ----------
     def _asr_prompt(self):
@@ -2189,12 +2383,12 @@ class PetWindow(QWidget):
             "AUTH-01：手动拉取 / 白名单执行 / 回执；默认关，四项就绪才联网")
         act_history = menu.addAction("聊天记录…")
         act_history.setToolTip("查看这只桌宠的本地聊天记录（只读，可清空）")
+        act_memory = menu.addAction("长期记忆…")
+        act_memory.setToolTip("查看 / 编辑 / 删除这只桌宠的本地长期记忆")
         act_usage = menu.addAction("用量统计…（默认关）")
         act_usage.setToolTip("只显示类别与估算 token；不含正文 / URL / key / 图名")
         act_keys = menu.addAction("密钥来源…")
         act_keys.setToolTip("只检查环境变量 / 钥匙串 / 0600 文件，不显示 key 内容")
-        act_alias = menu.addAction("表情别名表…")
-        act_alias.setToolTip("AUTH-03：只读别名表与归一测试；不新增状态名")
         menu.addSeparator()
         act_pause = menu.addAction("继续动画" if self.paused else "暂停动画")
 
@@ -2247,11 +2441,11 @@ class PetWindow(QWidget):
             self.actions.dispatch(bound[act])
         elif act is not None and act in expr_try:
             self.arbiter.request("interaction", "expr", expr_try[act], 2500)
-        elif act == act_expr_rand:
+        elif act is not None and act == act_expr_rand:
             self.expr_enabled = act_expr_rand.isChecked()
             if not self.expr_enabled:
                 self.arbiter.request("interaction", "expr", "normal", 1)
-        elif act == act_expr_help:
+        elif act is not None and act == act_expr_help:
             QMessageBox.information(
                 self, "启用表情",
                 "半眼 / 惊讶 / 单侧眨眼来自眼眶遮罩，需要先标眼眶：\n\n"
@@ -2265,14 +2459,14 @@ class PetWindow(QWidget):
             self._chat_prompt()
         elif act == act_history:
             self._open_chat_history()
+        elif act == act_memory:
+            self._open_memory()
         elif act is not None and act == act_asr:
             self._asr_prompt()
         elif act is not None and act == act_cloud:
             self._open_cloud_event()
         elif act is not None and act == act_inbox:
             self._open_cloud_inbox()
-        elif act == act_alias:
-            self._open_expr_alias()
         elif act is not None and act == act_usage:
             self._open_usage_panel()
         elif act is not None and act == act_keys:

@@ -6,10 +6,13 @@
     "key_env": "DESKTOP_PET_API_KEY",
     "thinking": false,
     "search": false,
+    "web_search": false,
+    "search_mode": "tool",
+    "allow_launch": false,
     "timeout_ms": 8000,
-    "max_tokens": 120,
+    "max_tokens": 512,
     "history": 10,
-    "bubble_chars": 120,
+    "bubble_chars": 240,
     "bubble_hold_ms": 0,
     "json_mode": "object",
     "retry": 0,
@@ -106,5 +109,26 @@
   },
   "persona": {
     "enabled": false
+  },
+  "web_search": {
+    "provider": "bocha",
+    "endpoint": "<由用户按搜索服务方文档填写>",
+    "key_env": "BOCHA_API_KEY",
+    "key_file": "",
+    "max_results": 5,
+    "timeout_ms": 10000,
+    "freshness": "noLimit"
+  },
+  "entertainment": {
+    "enabled": false,
+    "scene": "duo",
+    "max_rounds": 3,
+    "until_rounds": 8,
+    "voice": false,
+    "backchannel": true,
+    "gap_ms": 200,
+    "timeout_ms": 15000,
+    "avg_audio_seconds": 6,
+    "pool": []
   }
 }

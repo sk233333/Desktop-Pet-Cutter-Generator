@@ -14,16 +14,23 @@ from pathlib import Path
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import (QBrush, QColor, QFont, QKeySequence, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QShortcut)
-from PyQt6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
-                             QListWidget, QListWidgetItem, QMenu, QMessageBox,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
+                             QFrame, QHBoxLayout, QLabel, QListWidget,
+                             QListWidgetItem, QMenu, QMessageBox,
                              QPlainTextEdit, QPushButton, QTextBrowser,
                              QVBoxLayout, QWidget)
 
 try:
+    from .chat_provider import search_host_supported
+    from .doc_reader import (DEFAULT_LIMIT, EXCERPT_LIMIT, MAX_FILE_MB, DocError,
+                             read_document, select_document_excerpt)
     from .meeting_history_store import (build_session, delete_session,
                                         load_sessions, save_session)
     from .token_limit_ui import TokenLimitPicker
 except ImportError:
+    from chat_provider import search_host_supported
+    from doc_reader import (DEFAULT_LIMIT, EXCERPT_LIMIT, MAX_FILE_MB, DocError,
+                            read_document, select_document_excerpt)
     from meeting_history_store import (build_session, delete_session,
                                        load_sessions, save_session)
     from token_limit_ui import TokenLimitPicker
@@ -143,9 +150,10 @@ def _session_line(session: dict) -> str:
 class MeetingHistoryDialog(QDialog):
     """会议历史：载入查看 / 继续讨论 / 删除；只读本地 0600 文件。"""
 
-    def __init__(self, parent=None, sessions=None):
+    def __init__(self, parent=None, sessions=None, *, meeting_type="pet"):
         super().__init__(parent)
-        self.setWindowTitle("会议历史")
+        self._meeting_type = meeting_type
+        self.setWindowTitle("专家会议历史" if meeting_type == "expert" else "会议历史")
         self.resize(720, 520)
         self.setMinimumSize(520, 380)
         self.chosen: dict | None = None
@@ -236,7 +244,7 @@ class MeetingHistoryDialog(QDialog):
                 f"确定删除「{str(session.get('question') or '')[:30]}」"
                 "这条本地记录？") != QMessageBox.StandardButton.Yes:
             return
-        delete_session(session.get("id"))
+        delete_session(session.get("id"), meeting_type=self._meeting_type)
         self._sessions = [s for s in self._sessions
                           if s.get("id") != session.get("id")]
         self._refresh()
@@ -480,13 +488,17 @@ class OfficeScene(QWidget):
 class MeetingRoomDialog(QDialog):
     """办公桌开会：左边场景，右边添加桌宠、提问与讨论记录。"""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, expert=False):
         super().__init__(parent)
-        self.setWindowTitle("桌宠开会")
+        self._expert = expert
+        self._meeting_type = "expert" if expert else "pet"
+        self._title = "办公专家开会" if expert else "桌宠开会"
+        self._last_seats = []
+        self.setWindowTitle(self._title)
         self.resize(1080, 700)
         self.setMinimumSize(860, 560)
         self._worker = None
-        self._all_pets = load_pets()
+        self._all_pets = [] if expert else load_pets()
         self._picked: list[dict] = []
         self._host_key: tuple[str, str] | None = None
         # 当前对话：session_id 非空表示已存进历史（继续时更新同一条）
@@ -495,6 +507,7 @@ class MeetingRoomDialog(QDialog):
         self._last_question = ""
         self._last_mode = "rounds"
         self._last_rounds = 1
+        self._doc: dict | None = None      # 本地资料：只读、只存在内存
         self._round_offset = 0        # 继续讨论时，已显示过的轮次不再重复渲染
         self._shown_round = 0         # 增量显示用：已经画到第几轮
 
@@ -508,13 +521,16 @@ class MeetingRoomDialog(QDialog):
         root.setContentsMargins(16, 14, 16, 12)
         root.setSpacing(8)
 
-        head = QLabel("桌宠开会")
+        head = QLabel(self._title)
         head.setStyleSheet("font-size:20px;font-weight:800;color:#3c332b;")
         root.addWidget(head)
         sub = QLabel("添加 1~4 只已接入 API 的桌宠；默认第一只是主持人，"
                      "坐正中并在最后总结（总结的 token 记在主持人）。"
                      "可选固定轮数或「讨论到底」，随时可停止、继续或删除。"
                      "会议记录只存本机（0600），不自动执行。Ctrl+Enter 发送。")
+        if expert:
+            sub.setText("每席选择 API 和专业身份。先独立研判，再交叉质询，由主持席给出建议和下一步。"
+                        "资料只随本次议题发送，不自动联网检索或执行工具。")
         sub.setStyleSheet("color:#8a7f72;")
         sub.setWordWrap(True)
         root.addWidget(sub)
@@ -542,8 +558,11 @@ class MeetingRoomDialog(QDialog):
 
         body = QHBoxLayout()
         body.setSpacing(14)
-        self.scene = OfficeScene()
-        body.addWidget(self.scene, 6)
+        self.scene = OfficeScene() if not expert else None
+        if expert:
+            body.addWidget(self._make_expert_panel(), 4)
+        else:
+            body.addWidget(self.scene, 6)
 
         line = QFrame()
         line.setFrameShape(QFrame.Shape.VLine)
@@ -568,17 +587,50 @@ class MeetingRoomDialog(QDialog):
             "border-radius:10px;padding:8px;color:#3c332b;}")
         right.addWidget(self.ed_question)
 
+        doc_row = QHBoxLayout()
+        self.lbl_doc = QLabel("未选择资料")
+        self.lbl_doc.setStyleSheet("color:#8a7f72;")
+        doc_row.addWidget(self.lbl_doc, 1)
+        self.btn_doc = QPushButton("资料…")
+        self.btn_doc.setToolTip(
+            "选一个本地 .txt / .md / .docx 当会议参考资料；只读，"
+            f"文件最大 {MAX_FILE_MB} MB，最多读取 {DEFAULT_LIMIT:,} 字符。"
+            f"默认按议题在本地选段，最多 {EXCERPT_LIMIT:,} 字符；"
+            "找不到匹配时只发送一小段开头。原文件不会上传。")
+        self.btn_doc.clicked.connect(self._pick_document)
+        doc_row.addWidget(self.btn_doc)
+        self.btn_doc_clear = QPushButton("清除")
+        self.btn_doc_clear.setEnabled(False)
+        self.btn_doc_clear.clicked.connect(self._clear_document)
+        doc_row.addWidget(self.btn_doc_clear)
+        right.addLayout(doc_row)
+        self.cb_doc_full = QCheckBox("发送全部已读取正文")
+        self.cb_doc_full.setEnabled(False)
+        self.cb_doc_full.setToolTip(
+            f"用于通读或审稿；最多发送 {DEFAULT_LIMIT:,} 字符。"
+            "如果资料已截断，不包含未读取部分。")
+        right.addWidget(self.cb_doc_full)
+
         self.status = QLabel("")
         self.status.setStyleSheet("color:#8a7f72;")
         self.status.setWordWrap(True)
         right.addWidget(self.status)
+        if expert:
+            self._expert_anonymous = False
+            self._expert_search = False
+            self._receipt_confirmed = False
+            self.btn_confirm_receipt = QPushButton("确认回执")
+            self.btn_confirm_receipt.setEnabled(False)
+            self.btn_confirm_receipt.clicked.connect(self._confirm_expert_receipt)
+            right.addWidget(self.btn_confirm_receipt)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("轮数"))
         self.cb_rounds = QComboBox()
         for label, data in (("1 轮", 1), ("2 轮", 2), ("3 轮", 3),
                             ("讨论到底", 0)):
-            self.cb_rounds.addItem(label, data)
+            if not expert or data in (2, 3):
+                self.cb_rounds.addItem(f"最多 {label}" if expert else label, data)
         self.cb_rounds.setToolTip(
             "讨论到底：最多 8 轮，各方达成统一结论时提前停止")
         row.addWidget(self.cb_rounds)
@@ -587,6 +639,11 @@ class MeetingRoomDialog(QDialog):
         self.token_picker.combo.setToolTip(
             "每只桌宠单次发言最多生成多少 token；常用档位或自定义")
         row.addWidget(self.token_picker)
+        self.cb_search = QCheckBox("联网")
+        self.cb_search.setToolTip(
+            "勾上后先用本地搜索查一次，结果共享给所有参与者；"
+            "支持服务端联网的接口另带搜索字段，不支持的自动跳过")
+        row.addWidget(self.cb_search)
         row.addStretch(1)
         self.btn_history = QPushButton("历史记录…")
         self.btn_history.setToolTip("查看、载入、继续或删除本机会议记录")
@@ -615,12 +672,198 @@ class MeetingRoomDialog(QDialog):
         body.addLayout(right, 5)
         root.addLayout(body, 1)
 
-        self._say("system", "会议桌已就位",
-                  "从上方「＋ 添加桌宠」邀请已接入 API 的桌宠，最多 4 只。")
-        self._refresh_participants()
+        if expert:
+            self._bar.hide()
+            self.cb_search.hide()
+            self.cb_rounds.setToolTip("首轮独立研判，其余轮次评审上一轮观点")
+            self.btn_send.setText("开始会议")
+            self.ed_question.setPlaceholderText("例如：评审这个上线方案，找出主要风险并给出上线条件。")
+            self.token_picker.combo.setToolTip("每次专家发言及主持总结的输出 token 上限")
+            self.token_picker.set_value(2048)
+            self.cb_rounds.currentIndexChanged.connect(self._update_expert_plan)
+            self.token_picker.changed.connect(self._update_expert_plan)
+            self._update_expert_plan()
+            self._say("system", self._title, "为至少两个席位选定 API 配置，再输入议题。")
+        else:
+            self._say("system", "会议桌已就位",
+                      "从上方「＋ 添加桌宠」邀请已接入 API 的桌宠，最多 4 只。")
+            self._refresh_participants()
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self._ask)
 
     # ---------------- 参会者 ----------------
+    def _make_expert_panel(self):
+        try:
+            from .model_profiles import load_profiles
+            from .multi_agent_runtime import EXPERT_ROLES
+        except ImportError:
+            from model_profiles import load_profiles
+            from multi_agent_runtime import EXPERT_ROLES
+        self._roles = EXPERT_ROLES
+        self._load_profiles = load_profiles
+        self._expert_panel = QWidget()
+        layout = QVBoxLayout(self._expert_panel)
+        layout.addWidget(QLabel("专家席位 · 选择 2–4 个 API 配置"))
+        profiles = load_profiles()
+        self._expert_rows = []
+        for i, default in enumerate(self._roles, 1):
+            label = QLabel(f"{i} 号席")
+            layout.addWidget(label)
+            api, role = QComboBox(), QComboBox()
+            api.addItem("不参会 · 选择已保存的 API", "")
+            for name, cfg in profiles.items():
+                api.addItem(f"{name} · {cfg.get('model', '未设置模型')}", name)
+            for key, (title, detail) in self._roles.items():
+                role.addItem(title, key)
+                role.setItemData(role.count() - 1, detail, Qt.ItemDataRole.ToolTipRole)
+            role.setCurrentIndex(role.findData(default))
+            detail = QLabel(self._roles[default][1])
+            detail.setWordWrap(True)
+            role.currentIndexChanged.connect(
+                lambda _, r=role, d=detail: d.setText(self._roles[r.currentData()][1]))
+            api.currentIndexChanged.connect(self._update_expert_plan)
+            layout.addWidget(api)
+            layout.addWidget(role)
+            layout.addWidget(detail)
+            self._expert_rows.append((api, role))
+            if i == 4:
+                break
+        layout.addWidget(QLabel("主持席"))
+        self._expert_host = QComboBox()
+        layout.addWidget(self._expert_host)
+        self._expert_devil = QLabel()
+        layout.addWidget(self._expert_devil)
+        self._expert_host.currentIndexChanged.connect(self._show_expert_devil)
+        self.cb_anonymous = QCheckBox("匿名质证")
+        self.cb_anonymous.setToolTip("只在交叉质询时隐藏署名；本机历史和回执仍保留席位归属。")
+        layout.addWidget(self.cb_anonymous)
+        try:
+            from . import chat_contract as cc
+            from . import web_search as ws
+        except ImportError:
+            import chat_contract as cc
+            import web_search as ws
+        try:
+            self._expert_search_ready = bool(ws.ready(cc.load_agent_config()))
+        except Exception:                # noqa: BLE001 —— 配置坏了就当不可用
+            self._expert_search_ready = False
+        self.cb_expert_search = QCheckBox("主持席联网检索")
+        self.cb_expert_search.setToolTip(
+            "用本机联网搜索配置，在主持总结前补一份资料；只给主持席，"
+            "不共享给其他席位。"
+            if self._expert_search_ready else
+            "未配置本机联网搜索（web_search / BOCHA_API_KEY），暂不可用。")
+        self.cb_expert_search.setEnabled(self._expert_search_ready)
+        self.cb_expert_search.toggled.connect(self._update_expert_plan)
+        layout.addWidget(self.cb_expert_search)
+        self._expert_plan = QLabel()
+        self._expert_plan.setWordWrap(True)
+        layout.addWidget(self._expert_plan)
+        if not profiles:
+            tip = QLabel("暂无已保存 API。请到「AI 助手 → 对话模型」保存为配置，再重新打开会议。")
+            tip.setWordWrap(True)
+            layout.addWidget(tip)
+        layout.addStretch(1)
+        return self._expert_panel
+
+    def _update_expert_plan(self, *_):
+        active = [i for i, (api, _) in enumerate(self._expert_rows, 1) if api.currentData()]
+        old_host = self._expert_host.currentData()
+        self._expert_host.clear()
+        for i in active:
+            self._expert_host.addItem(f"{i} 号席", i)
+        idx = self._expert_host.findData(old_host)
+        if idx >= 0:
+            self._expert_host.setCurrentIndex(idx)
+        self._show_expert_devil()
+        rounds = int(self.cb_rounds.currentData())
+        calls = len(active) * rounds + 1
+        if len(active) < 2:
+            self._expert_plan.setText("请选择至少 2 个席位的 API。")
+            return
+        search = (getattr(self, "cb_expert_search", None) is not None
+                  and self.cb_expert_search.isChecked()
+                  and self._expert_search_ready)
+        self._expert_plan.setText(
+            f"最多 {calls} 次模型调用（{len(active)} 席 × {rounds} 轮 + 1 次总结）；"
+            f"每次输出最多 {self.token_picker.value():,} token。"
+            + ("主持总结前会先联网检索一次。" if search else ""))
+
+    def _show_expert_devil(self, *_):
+        host = self._expert_host.currentData()
+        devil = next((i for i, (api, _) in enumerate(self._expert_rows, 1)
+                      if api.currentData() and i != host), None)
+        self._expert_devil.setText(f"固定反方：{devil} 号席" if devil else "固定反方：待选席")
+
+    def _expert_agents(self, continuing):
+        try:
+            from .chat_contract import load_agent_config
+            from .secrets_store import resolve_key
+        except ImportError:
+            from chat_contract import load_agent_config
+            from secrets_store import resolve_key
+        usage_log = (load_agent_config().get("chat") or {}).get("usage_log") is True
+        profiles = self._load_profiles()
+        if continuing:
+            seats = []
+            for old in self._last_seats:
+                seat = dict(old)
+                if seat["profile"] not in profiles:
+                    replacement = self._expert_rows[seat["seat"] - 1][0].currentData()
+                    if replacement in profiles:
+                        seat["profile"] = replacement
+                seats.append(seat)
+        else:
+            seats = [{"seat": i, "profile": api.currentData(), "expert_role": role.currentData(),
+                      "name": f"{i} 号席 · {role.currentText()}"}
+                     for i, (api, role) in enumerate(self._expert_rows, 1) if api.currentData()]
+            seats.sort(key=lambda p: p["seat"] != self._expert_host.currentData())
+        if not 2 <= len(seats) <= 4:
+            raise ValueError("请选择 2–4 个专家席位。")
+        agents = []
+        for seat in seats:
+            name = seat["profile"]
+            entry = profiles.get(name)
+            if not entry:
+                raise ValueError(f"API 配置「{name}」已失效。请重新选择席位配置。")
+            if not entry.get("base_url") or not entry.get("model"):
+                raise ValueError(f"API 配置「{name}」缺少地址或模型。")
+            if seat["expert_role"] not in self._roles:
+                raise ValueError("历史中的专家身份已失效，请重新选择席位身份。")
+            chat = dict(entry, enabled=True, json_mode="off", search=False,
+                        profile_key_only=True, usage_log=usage_log)
+            cfg = {"chat": chat}
+            if not resolve_key(cfg):
+                raise ValueError(f"API 配置「{name}」没有可用的密钥，请在模型设置里检查。")
+            agents.append({"name": seat["name"], "expert_role": seat["expert_role"],
+                           "cfg": cfg, "task": "chat"})
+        return seats, agents
+
+    def _restore_expert_seats(self, session, host_name):
+        self._last_seats = sorted(
+            (p for p in session.get("participants") or []
+             if p.get("seat") in range(1, len(self._expert_rows) + 1)
+             and p.get("profile") and p.get("expert_role")),
+            key=lambda p: p["name"] != host_name)
+        for api, _ in self._expert_rows:
+            api.setCurrentIndex(0)
+        missing = []
+        profiles = self._load_profiles()
+        for p in self._last_seats:
+            api, role = self._expert_rows[p["seat"] - 1]
+            name = p["profile"]
+            if name not in profiles:
+                missing.append(name)
+            else:
+                api.setCurrentIndex(api.findData(name))
+            idx = role.findData(p["expert_role"])
+            if idx >= 0:
+                role.setCurrentIndex(idx)
+        if self._last_seats:
+            idx = self._expert_host.findData(self._last_seats[0]["seat"])
+            if idx >= 0:
+                self._expert_host.setCurrentIndex(idx)
+        return missing
+
     @staticmethod
     def _key(pet: dict) -> tuple[str, str]:
         return (str(pet.get("sku") or ""), str(pet.get("stem") or ""))
@@ -761,6 +1004,47 @@ class MeetingRoomDialog(QDialog):
         bar = self.chat.verticalScrollBar()
         bar.setValue(bar.maximum())
 
+    def _pick_document(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择会议资料", str(Path.home()),
+            "文档 (*.txt *.md *.markdown *.json *.csv *.log *.py *.docx);;"
+            "所有文件 (*)")
+        if not path:
+            return
+        try:
+            doc = read_document(path)
+        except DocError as exc:
+            QMessageBox.warning(self, "读取资料", str(exc))
+            return
+        self._doc = doc
+        tail = f"，原文 {doc['total']} 字已截断" if doc["truncated"] else ""
+        self.lbl_doc.setText(f"资料：{doc['name']}（{doc['chars']} 字{tail}）")
+        self.btn_doc_clear.setEnabled(True)
+        self.cb_doc_full.setChecked(False)
+        self.cb_doc_full.setEnabled(True)
+        self.status.setText("资料已载入；默认按议题在本地选段，全桌使用同一份摘录。")
+
+    def _clear_document(self):
+        self._doc = None
+        self.lbl_doc.setText("未选择资料")
+        self.btn_doc_clear.setEnabled(False)
+        self.cb_doc_full.setChecked(False)
+        self.cb_doc_full.setEnabled(False)
+
+    def _question_with_doc(self, question: str) -> str:
+        doc = self._doc
+        if not doc:
+            return question
+        if self.cb_doc_full.isChecked():
+            text = doc["text"]
+            scope = "全部已读取正文"
+        else:
+            text, matched = select_document_excerpt(doc, question)
+            scope = "按议题选取的摘录" if matched else "无关键词命中，仅附开头摘录"
+        tail = "；原文读取已截断" if doc["truncated"] else ""
+        return (f"{question}\n\n参考资料（本地文件《{doc['name']}》，"
+                f"{scope}，{len(text):,} 字符{tail}）：\n{text}")
+
     def _ask(self, *_):
         self._start_discussion()
 
@@ -769,7 +1053,7 @@ class MeetingRoomDialog(QDialog):
 
     def _resume_point(self, prior: list[dict]):
         """继续讨论的落点：(轮号, 从第几只开始, 该轮已有发言, 是否同轮续写)。"""
-        names = [p["name"] for p in self._ordered()]
+        names = [p["name"] for p in (self._last_seats if self._expert else self._ordered())]
         if not prior or not names:
             return 0, 0, [], False
         last = prior[-1] if isinstance(prior[-1], dict) else {}
@@ -844,17 +1128,44 @@ class MeetingRoomDialog(QDialog):
             if not question:
                 self.status.setText("先写一个问题。")
                 return
-        if not self._picked:
-            QMessageBox.information(
-                self, "桌宠开会",
-                "先点「＋ 添加桌宠」。只有已接入 API 的桌宠才能参会。")
-            return
-        ordered = self._ordered()             # 主持人排第一，负责总结
+        if self._expert:
+            try:
+                ordered, expert_agents = self._expert_agents(continue_mode)
+            except ValueError as exc:
+                self.status.setText(str(exc))
+                return
+            self._last_seats = ordered
+            self._expert_search = (self._expert_search_ready
+                                   and self.cb_expert_search.isChecked())
+            if not continue_mode:
+                self._expert_anonymous = self.cb_anonymous.isChecked()
+                self._session_id = None
+                self._last_result = None
+                self.chat.clear()
+            elif self._receipt_confirmed:
+                self._session_id = None  # 保留已确认的历史版本
+            self._receipt_confirmed = False
+            self.btn_confirm_receipt.setEnabled(False)
+        else:
+            if not self._picked:
+                QMessageBox.information(
+                    self, "桌宠开会",
+                    "先点「＋ 添加桌宠」。只有已接入 API 的桌宠才能参会。")
+                return
+            ordered = self._ordered()  # 主持人排第一，负责总结
 
         resume_round = resume_index = 0
         carry: list[dict] = []
         same_round = False
-        if continue_mode:
+        if continue_mode and self._expert:
+            last_round = prior[-1]
+            complete = {r.get("agent") for r in last_round.get("replies", [])
+                        if r.get("text") and not r.get("error")}
+            same_round = any(p["name"] not in complete for p in ordered)
+            resume_round = int(last_round["round"]) + int(not same_round)
+            self._say("system", "继续讨论", f"从第 {resume_round} 轮继续，沿用原席位和匿名设置。")
+            context = ""
+        elif continue_mode:
             resume_round, resume_index, carry, same_round = \
                 self._resume_point(prior)
             who = (ordered[resume_index]["name"]
@@ -879,44 +1190,84 @@ class MeetingRoomDialog(QDialog):
         self.btn_history.setEnabled(False)
         self.btn_delete.setEnabled(False)
         self._bar.setEnabled(False)
+        if self._expert:
+            self._expert_panel.setEnabled(False)
         self.cb_rounds.setEnabled(False)
         self.token_picker.setEnabled(False)
+        self.cb_search.setEnabled(False)
         mode = int(self.cb_rounds.currentData())
         until = mode == 0
         rounds = 1 if until else mode
         tokens = self.token_picker.value()
         self._last_question = question
+        prompt_question = self._question_with_doc(question)
+        prompt_question += (
+            "\n\n实时信息：涉及天气、新闻、股价等会变化的内容，"
+            "有搜索结果就只依据结果，忽略黄历、万年历、星座、广告等无关条目；"
+            "没有来源就直接说不知道，"
+            "不要给具体数值或编造引用。引用了资料时，在发言末尾保留"
+            "对应的来源链接。")
         self._last_mode = "until_done" if until else "rounds"
         self._last_rounds = rounds
 
-        try:
-            from . import chat_contract as cc
-        except ImportError:
-            import chat_contract as cc
-        base = cc.load_agent_config()
-        agents = []
-        for pet in ordered:
-            cfg = dict(base)
-            chat = dict(base.get("chat") or {})
-            chat.update(pet["chat"])
-            chat["json_mode"] = "off"        # 讨论要自然语言，不要 JSON
-            cfg["chat"] = chat
-            agents.append({"name": pet["name"], "persona": pet["persona"],
-                           "cfg": cfg, "sku": pet["sku"], "task": "chat"})
+        want_search = not self._expert and self.cb_search.isChecked()
+        search_on: list[str] = []
+        expert_search = self._expert and self._expert_search
+        search_skip: list[str] = []
+        if self._expert:
+            agents = expert_agents
+        else:
+            try:
+                from . import chat_contract as cc, web_search as ws
+            except ImportError:
+                import chat_contract as cc
+                import web_search as ws
+            base = cc.load_agent_config()
+            local_search_ready = ws.ready(base)
+            agents = []
+            for pet in ordered:
+                cfg = dict(base)
+                chat = dict(base.get("chat") or {})
+                chat.update(pet["chat"])
+                chat["json_mode"] = "off"
+                if want_search:
+                    if search_host_supported(chat.get("base_url")):
+                        chat["search"] = True
+                        search_on.append(pet["name"])
+                    else:
+                        search_skip.append(pet["name"])
+                cfg["chat"] = chat
+                agents.append({"name": pet["name"], "persona": pet["persona"],
+                               "cfg": cfg, "sku": pet["sku"], "task": "chat"})
         host_name = ordered[0]["name"] if ordered else "主持人"
         plan = "讨论到底（达成统一结论即停，最多 8 轮）" if until \
             else f"{rounds} 轮"
         verb = "继续" if continue_mode else "开始"
+        search_note = ""
+        if expert_search:
+            search_note = "联网：主持总结前检索本机配置，资料只给主持席。"
+        elif want_search:
+            local = ("已启用（主持人按需多轮检索，全桌共享）"
+                     if local_search_ready
+                     else "未配置（缺 web_search / key）")
+            search_note = f"联网：本地检索{local}，服务端字段 {len(search_on)} 只已开"
+            if search_skip:
+                search_note += f"（{len(search_skip)} 只接口不支持已跳过）"
+            search_note += "。"
+        unit = "席专家" if self._expert else "只桌宠"
         self.status.setText(
-            f"{verb}：{len(agents)} 只桌宠 × {plan} × ≤{tokens} token；"
+            f"{verb}：{len(agents)} {unit} × {plan} × ≤{tokens} token；"
             f"主持人：{host_name}，结束后由它总结（token 记主持人）。"
-            "正在依次发言…")
+            f"{search_note}正在依次发言…")
         self._worker = self._worker_cls(
-            agents, question, rounds=rounds, max_chars=400,
+            agents, prompt_question, rounds=rounds, max_chars=1200 if self._expert else 400,
             max_tokens=tokens, host=True, until_done=until,
             prior_rounds=prior, context=context,
             resume_round=resume_round, resume_index=resume_index,
-            carry_replies=carry, parent=self)
+            carry_replies=carry, web_search=want_search or expert_search,
+            search_query=question, parent=self,
+            **({"expert": True, "expert_review": True, "anonymous": self._expert_anonymous}
+               if self._expert else {}))
         self._worker.step.connect(self._on_step)
         self._worker.reply.connect(self._on_reply)
         self._worker.done.connect(self._on_done)
@@ -925,9 +1276,10 @@ class MeetingRoomDialog(QDialog):
         self._worker.start()
 
     def _on_step(self, count: int, name: str):
-        names = [p["name"] for p in self._ordered()]
+        names = [p["name"] for p in (self._last_seats if self._expert else self._ordered())]
         index = names.index(name) if name in names else 0
-        self.scene.set_active(index)
+        if self.scene is not None:
+            self.scene.set_active(index)
         self.status.setText(f"第 {count} 次调用：{name} 正在说…")
 
     def _on_reply(self, reply: dict):
@@ -957,29 +1309,72 @@ class MeetingRoomDialog(QDialog):
             self._say("agent", name, str(reply.get("text") or "（空）"))
 
     def _on_done(self, result: dict):
-        self.scene.set_active(-1)
+        if self.scene is not None:
+            self.scene.set_active(-1)
         # 发言已经随 reply 信号逐条画过；这里只补主持人总结与状态
         self._render_result(result, render_rounds=False)
-        participants = [{"name": p["name"], "sku": p["sku"], "stem": p["stem"]}
-                        for p in self._ordered()]
-        host = self._host_pet()
-        if result.get("rounds"):
+        self._last_result = result
+        if self._expert:
+            if result.get("rounds"):
+                try:
+                    self._save_expert_receipt(confirmed=False)
+                except OSError:
+                    self.status.setText(self.status.text() + " 本机草稿保存失败。")
+        if not self._expert and result.get("rounds"):
+            participants = [{"name": p["name"], "sku": p["sku"], "stem": p["stem"]}
+                            for p in self._ordered()]
+            host = self._host_pet()
             try:
                 saved = save_session(build_session(
                     result, question=self._last_question,
                     participants=participants,
                     host=(host or {}).get("name") or "",
                     mode=self._last_mode, rounds=self._last_rounds,
-                    session_id=self._session_id or ""))
+                    session_id=self._session_id or "", meeting_type=self._meeting_type),
+                    meeting_type=self._meeting_type)
             except Exception:                # noqa: BLE001 —— 存历史失败不影响开会
                 saved = None
             if saved:
                 self._session_id = saved["id"]
-        self._last_result = result
         self.btn_continue.setEnabled(
-            bool(result.get("rounds")) and bool(self._picked))
+            bool(result.get("rounds")) and bool(self._last_seats if self._expert else self._picked))
         self.btn_delete.setEnabled(True)
         self._round_offset = 0
+
+    def _save_expert_receipt(self, *, confirmed):
+        result = self._last_result
+        record = build_session(
+            result, question=self._last_question, participants=self._last_seats,
+            host=self._last_seats[0]["name"], mode=self._last_mode,
+            rounds=self._last_rounds, session_id=self._session_id or "",
+            meeting_type="expert", anonymous=self._expert_anonymous,
+            review=result.get("review"), confirmed=confirmed)
+        saved = save_session(record, meeting_type="expert", strict=True)
+        self._session_id = saved["id"]
+
+    def _refresh_receipt_button(self):
+        review = (self._last_result or {}).get("review") or {}
+        self.btn_confirm_receipt.setText("回执已确认" if self._receipt_confirmed else "确认回执")
+        self.btn_confirm_receipt.setEnabled(
+            self._worker is None and not self._receipt_confirmed
+            and bool(review.get("ready_for_human_review")))
+
+    def _confirm_expert_receipt(self):
+        if not self.btn_confirm_receipt.isEnabled():
+            return
+        if QMessageBox.question(self, "确认回执",
+                                "确认已审阅建议和异议？只保存本机回执，不执行建议。",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._save_expert_receipt(confirmed=True)
+        except OSError:
+            self.status.setText("确认失败：无法写入本机历史。回执仍未确认。")
+            return
+        self._receipt_confirmed = True
+        self._refresh_receipt_button()
+        self.status.setText("回执已确认并保存到本机，未执行任何办公动作。")
 
     def _render_result(self, result: dict, render_rounds: bool = True):
         """把一次讨论（或载入的历史）画到右侧；继续时跳过已显示轮次。"""
@@ -1014,8 +1409,32 @@ class MeetingRoomDialog(QDialog):
                 variants = " / ".join(str(v) for v in item.get("variants") or [])
                 self._say("system", "分歧", variants)
 
+        if self._expert and (review := result.get("review")):
+            ready = review.get("ready_for_human_review")
+            title = "已确认回执" if self._receipt_confirmed else ("待人审回执" if ready else "讨论草稿")
+            details = [f"明确支持：{review.get('agrees', 0)} 席",
+                       f"固定反方：{review.get('devil') or '未指定'}"
+                       f"（{'已质询' if review.get('challenged') else '未完成质询'}）"]
+            if review.get("hollow"):
+                details.append("疑似空洞共识：缺少实质论据。")
+            for item in review.get("dissents") or []:
+                confidence = item.get("confidence")
+                details.append(f"第 {item['round']} 轮 · {item['agent']} · "
+                               f"{'反对' if item['stance'] == 'oppose' else '保留'}："
+                               f"{item['reason'] or '未说明理由'}"
+                               f"（置信度：{confidence if confidence is not None else '未提供'}）")
+            self._say("system", title, "\n".join(details))
+            if not stopped and result.get("ok"):
+                self.status.setText(title)
+                return
+
         rounds_done = len(rounds)
-        if stopped:
+        if result.get("timed_out") and self._expert:
+            self.status.setText("专家会议达到时限，已停止；可继续未完成的讨论。")
+        elif stopped and self._expert:
+            self._say("system", "已停止", "不会发起剩余请求。已发出的请求仍可能由 API 服务商计费。")
+            self.status.setText("已停止。可点「继续」接着讨论。")
+        elif stopped:
             self._say("system", "已停止",
                       "已严格停止：当前请求被切断，剩余发言不再发起，"
                       "不会再消耗 token。")
@@ -1031,7 +1450,8 @@ class MeetingRoomDialog(QDialog):
                 "总结 token 已记在主持人；会议已存本机历史。")
 
     def _on_failed(self, msg: str):
-        self.scene.set_active(-1)
+        if self.scene is not None:
+            self.scene.set_active(-1)
         self._say("error", "失败", msg)
         self.status.setText("失败：" + msg)
 
@@ -1044,10 +1464,15 @@ class MeetingRoomDialog(QDialog):
         self.btn_history.setEnabled(True)
         self.btn_delete.setEnabled(True)
         self._bar.setEnabled(True)
+        if self._expert:
+            self._expert_panel.setEnabled(True)
+            self.cb_expert_search.setEnabled(self._expert_search_ready)
+            self._refresh_receipt_button()
         self.cb_rounds.setEnabled(True)
         self.token_picker.setEnabled(True)
+        self.cb_search.setEnabled(True)
         self.btn_continue.setEnabled(
-            bool((self._last_result or {}).get("rounds")) and bool(self._picked))
+            bool((self._last_result or {}).get("rounds")) and bool(self._last_seats if self._expert else self._picked))
         self.btn_delete.setEnabled(bool(self._last_result))
         self._round_offset = 0
 
@@ -1056,10 +1481,10 @@ class MeetingRoomDialog(QDialog):
         if self._worker is not None and self._worker.isRunning():
             return
         try:
-            sessions = load_sessions()
+            sessions = load_sessions(meeting_type=self._meeting_type)
         except Exception:                    # noqa: BLE001 —— 历史坏了不影响开会
             sessions = []
-        dlg = MeetingHistoryDialog(self, sessions)
+        dlg = MeetingHistoryDialog(self, sessions, meeting_type=self._meeting_type)
         if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.chosen:
             return
         self._load_session(dlg.chosen)
@@ -1067,24 +1492,30 @@ class MeetingRoomDialog(QDialog):
             self._continue()
 
     def _load_session(self, session: dict):
-        self._all_pets = load_pets()
-        by_key = {self._key(p): p for p in self._all_pets}
-        picked, missing = [], []
-        for item in session.get("participants") or []:
-            if not isinstance(item, dict):
-                continue
-            key = (str(item.get("sku") or ""), str(item.get("stem") or ""))
-            pet = by_key.get(key)
-            if pet is not None and pet.get("eligible"):
-                picked.append(pet)
-            else:
-                missing.append(str(item.get("name") or key[1] or "桌宠"))
-        self._picked = picked[:MAX_PETS]
         host_name = str(session.get("host") or "")
-        self._host_key = next(
-            (self._key(p) for p in self._picked if p["name"] == host_name),
-            None)
-        self._refresh_participants()
+        if self._expert:
+            missing = self._restore_expert_seats(session, host_name)
+            self._expert_anonymous = bool(session.get("anonymous"))
+            self.cb_anonymous.setChecked(self._expert_anonymous)
+            self._receipt_confirmed = bool(session.get("confirmed"))
+        else:
+            self._all_pets = load_pets()
+            by_key = {self._key(p): p for p in self._all_pets}
+            picked, missing = [], []
+            for item in session.get("participants") or []:
+                if not isinstance(item, dict):
+                    continue
+                key = (str(item.get("sku") or ""), str(item.get("stem") or ""))
+                pet = by_key.get(key)
+                if pet is not None and pet.get("eligible"):
+                    picked.append(pet)
+                else:
+                    missing.append(str(item.get("name") or key[1] or "桌宠"))
+            self._picked = picked[:MAX_PETS]
+            self._host_key = next(
+                (self._key(p) for p in self._picked if p["name"] == host_name),
+                None)
+            self._refresh_participants()
 
         rounds = [r for r in (session.get("rounds_data") or [])
                   if isinstance(r, dict)]
@@ -1099,6 +1530,8 @@ class MeetingRoomDialog(QDialog):
                           for rep in rnd.get("replies") or []
                           if isinstance(rep, dict) and rep.get("error")),
         }
+        if self._expert:
+            result["review"] = session.get("review") or {}
         question = str(session.get("question") or "")
         self.chat.clear()
         self._round_offset = 0
@@ -1110,6 +1543,7 @@ class MeetingRoomDialog(QDialog):
             self._say("user", "你", question)
         self._render_result(result)
         self.ed_question.setPlainText(question)
+        self._clear_document()
 
         if session.get("mode") == "until_done":
             self.cb_rounds.setCurrentIndex(self.cb_rounds.count() - 1)
@@ -1123,9 +1557,16 @@ class MeetingRoomDialog(QDialog):
         self._last_question = question
         self._last_mode = str(session.get("mode") or "rounds")
         self._last_rounds = int(session.get("rounds") or 1)
-        ok = bool(rounds) and bool(self._picked)
+        ok = bool(rounds) and bool(self._last_seats if self._expert else self._picked)
         self.btn_continue.setEnabled(ok)
         self.btn_delete.setEnabled(True)
+        if self._expert:
+            self._refresh_receipt_button()
+            if missing:
+                self.status.setText("已载入；请为缺少 API 的原席位重新选择配置再继续：" + "、".join(missing))
+            else:
+                self.status.setText(f"已载入：{len(rounds)} 轮。续会沿用原席位与身份，附件需重新选择。")
+            return
         tail = ("；缺少参会桌宠：" + "、".join(missing)) if missing else ""
         self.status.setText(
             (f"已载入：{len(rounds)} 轮。可点「继续」在原对话上再讨论。"
@@ -1144,16 +1585,23 @@ class MeetingRoomDialog(QDialog):
                 != QMessageBox.StandardButton.Yes:
             return
         if self._session_id:
-            delete_session(self._session_id)
+            delete_session(self._session_id, meeting_type=self._meeting_type)
         self._session_id = None
         self._last_result = None
         self._last_question = ""
         self._round_offset = 0
         self._shown_round = 0
         self.chat.clear()
-        self._say("system", "会议桌已就位",
-                  "从上方「＋ 添加桌宠」邀请已接入 API 的桌宠，最多 4 只。")
+        if self._expert:
+            self._last_seats = []
+            self._receipt_confirmed = False
+            self._refresh_receipt_button()
+            self._say("system", self._title, "可重新选择席位并输入新议题。")
+        else:
+            self._say("system", "会议桌已就位",
+                      "从上方「＋ 添加桌宠」邀请已接入 API 的桌宠，最多 4 只。")
         self.ed_question.clear()
+        self._clear_document()
         self.btn_continue.setEnabled(False)
         self.btn_delete.setEnabled(False)
         self.status.setText("已删除当前对话。")

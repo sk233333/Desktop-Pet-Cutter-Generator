@@ -8,11 +8,11 @@ branch_state: uncommitted
 review_state: unreviewed_feature_batch
 baseline:
   scope: local_worktree_only
-  scope_note: "所列状态以本地工作树为准，未随 push 发布；clone 自 origin/main 看不到这些未提交文件"
-  origin_main: 1cfa1d7
-  head: 1cfa1d7
-  tags: 7
-  protected_since: 1cfa1d7
+  scope_note: "R0 已 push（origin/main = ea591d4）；本批记忆治理 UI 与文档订正为本地未提交改动，clone 看不到。"
+  origin_main: ea591d4
+  head: ea591d4
+  tags: 8
+  protected_since: ea591d4
   protected_hash_algo: sha256
   protected_note: "断言基线是 tests/test_sway_fields.py:_PROTECTED_SHA256（SHA256）；manifest_io.py / manifest.schema.json 于 v0.3（33264c4）按授权重订；expr_state.py 于 7531ff3 恢复零字节保护。c14c92c… 是 git blob SHA-1，不是断言哈希。"
   protected_hashes_sha256:
@@ -26,10 +26,11 @@ baseline:
 tests:
   source: "python3 -m pytest -q"
   verified_at: 2026-11-27
-  passed: 645            # 本次快照；以实际运行为准，不是合同值
-  qtfree_sim: "626 passed, 1 skipped（2026-11-27 真干净 venv 实测）"
+  passed: 705            # R0 之后本地工作树回执；本次文档订正未重跑
+  qtfree_sim: "686 passed, 1 skipped（本地工作树回执）"
   skipped_modules: 1
-  delta_note: "645 - 626 = 19，为 GUI 用例数"
+  delta_note: "705 - 686 = 19，为 GUI 用例数"
+  release_receipt: "ea591d4: 646 passed；Qt-free 627 passed, 1 skipped"
 counts:
   unique_features: 71
   origin_main_reviewed: 41   # 1cfa1d7 已放行范围内
@@ -54,7 +55,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 
 ## 0. 阅读约定
 
-- `released_reviewed`：在 `origin/main = 1cfa1d7` 已放行范围内，代码/入口/测试都在。
+- `released_reviewed`：已发布且已验收；`1cfa1d7` 是原 41 项的归档基线。R0 的提交已发布，不代表其余各项已逐批验收。
 - `local_unreviewed`：工作树里 +146 测试对应批次，用户未审；**不进入任何一档**，
   既不算已完成，也不算缺口。
 - `open_tier1`：真正没做完、且授权内可收口的缺口。
@@ -63,7 +64,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - `wont_fix`：明确否决或设计边界，禁止作为新任务重新捡回。
 - **PART-\* 已废弃**：不再作为独立状态；缺口统一进 `open_tier1`。
 - **scope = local_worktree_only**：本文件的判定基于本地工作树，不是验收结论，
-  也不表示已 push。`origin/main` 仍是 `1cfa1d7`；clone 下来看不到这些未提交文件。
+  也不表示已 push。`origin/main` 仍是 `ea591d4`；clone 下来看不到这些未提交文件。
 - “默认关”不代表没实现；只代表配置里默认 `false`，避免默认联网/花钱。
 
 ---
@@ -121,7 +122,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | FEAT-PET-010 | 表情中间帧播放（`expr_frames`，按 hold_ms） | manifest `expr_frames` | `pet_window.py`, `frame_redraw.py` | 相关测试 |
 | FEAT-PET-011 | 气泡播报 + 本机动作白名单（打开程序） | 右键 / 对话 action | `action_bridge.py`, `action_dialog.py` | 动作测试 |
 | FEAT-PET-012 | TTS 朗读 / ASR 听写（外部命令，默认关，非阻塞） | 右键 / JSON 配置 | `voice_io.py`, `pet_window.py` | 语音测试 |
-| FEAT-PET-013 | 按桌宠（SKU + stem）长期记忆 + `remember` 语义 | 对话 | `memory_store.py`, `chat_contract.py` | 记忆测试 |
+| FEAT-PET-013 | 按桌宠（SKU + stem）长期记忆 + `remember` 语义 + 治理 UI（查看 / 编辑 / 删除 / 清空，同一 0600 文件，不扩状态源） | 对话 / 空间卡片「AI → 记忆…」/ 右键「长期记忆…」 | `memory_store.py`, `memory_ui.py`, `chat_contract.py` | `test_agent_memory.py` |
 | FEAT-PET-014 | 对话：流式气泡、表情、动作、写聊天记录 | 右键「AI 对话…」/ 空间卡片 | `chat_worker.py`, `chat_provider.py` | `test_chat_a1.py` |
 | FEAT-PET-015 | 对话优先于随机小对话和动作反馈，不互相顶掉 | 对话期间 | `pet_window.py` | 守卫测试 |
 | FEAT-PET-016 | system prompt 注入本地当前时间（含星期） | 每轮对话 | `chat_contract.py` | `test_chat_a1.py` |
@@ -197,7 +198,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | 原口径 | 当前源码事实 | 判定 | 证据 |
 |---|---|---|---|
 | 整帧重绘 + 中间帧 | `frame_redraw.py` 已存在；首次烘焙、tick 只切索引；`expr_frames` 可选字段 | **已落地，不欠** | `docs/CHANGELOG.md:162`、`docs/HANDOFF_AI_MOTION.md:175` |
-| ① AI 标注保存按钮未加 | 报告弹窗已有「保存草案到 manifest」按钮，调用 `save_draft()`；仅载入已保存桌宠时可用 | **已接线**；若按钮灰显，是“先点修改载入”交互问题 | `ui_app.py:6402`、`ui_app.py:6523` |
+| ① AI 标注保存按钮未加 | 报告弹窗已有「保存草案到 manifest」按钮，调用 `save_draft()`；仅载入已保存桌宠时可用 | **已接线**；若按钮灰显，是“先点修改载入”交互问题 | `ui_app.py:6402`、`ui_app.py:6553` |
 | ③ Agent 只在配置期，不进运行时 | `ChatWorker.run()` 在 `agent.enabled && max_steps>1` 时走 `_run_loop`；`surface=agent_stdio` 也走 `agent_bridge` | **已接线，默认关**；未做默认启用 / 自动执行 | `chat_worker.py:136-137`、`chat_provider.py:113-121` |
 | ⑤ 云办公无 UI 调用方 | 右键菜单「发送办公事件…」调用 `send_event`；AI 面板有「云办公状态…」 | **已接线**；仍只发事件、不自动执行、不回传 | `pet_window.py:1866`、`pet_window.py:1531`、`ui_app.py:1356` |
 | 系统钥匙串存取未实现 | `secrets_store` 只做 `keyring.get_password()` 读；没有 `set_password` / 删除 / 迁移 | **真缺口（TIER1-01）** | `secrets_store.py:33-38`、`secrets_store.py:88-99` |
@@ -283,7 +284,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
    `arbiter.request()`，时间轴用 `set_timeline_blink()`。
 2. **保护文件**：`anim.py`、`arbiter.py`、`manifest_io.py`、
    `manifest.schema.json`、`effect_table.json`、`expr_state.py`、
-   `.github/workflows/` 自 `1cfa1d7` 零 diff（工作树未提交）；改动需单独授权。
+   `.github/workflows/` 自 `ea591d4` 零 diff（工作树未提交）；改动需单独授权。
    断言基线是 `tests/test_sway_fields.py::_PROTECTED_SHA256`（SHA256），逐文件值见
    frontmatter。`manifest_io.py` / `manifest.schema.json` 的 SHA256 在 `33264c4`
    按授权同 commit 重订；`expr_state.py` 自 `7531ff3` 恢复零字节保护。
@@ -291,7 +292,10 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 3. **写盘闸门**：仓库内素材 / manifest 写入走 `upgrade_core.commit_changes()`；
    新建期源图走 `_save_source()` 例外。用户层运行时数据（memory / usage /
    chat_history / model_profiles）各自 tmp + `os.replace`、0600，不写进 assets/。
+   本批桌宠记忆和聊天记录分别写到 `memory/<sku>--<stem>.json`、
+   `chat_history/<sku>--<stem>.json`；旧 `custom.json` 在治理窗口独立保留。
 4. **默认零网络**：AI 对话、MCP、云办公、语音、开会、用量记录默认关；
+   `chat.search`（服务端）和 `chat.web_search`（应用侧）分别默认 `false`，互不合并；
    `ask_pet` 还需 `mcp.allow_ask=true`。
 5. **不打包权重**：SAM2 / GroundingDINO 只解析用户自备路径，不下载、不进仓。
 6. **表情边界**：`joy/sleepy/angry/sad/shy` 是覆盖层键，不注册新 STATES；
@@ -299,9 +303,8 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
    sleepy/sad→half、angry→surprise），AI 输出仍走 `derive_allowed()` 白名单；
    时间轴「半眼」列只写 manifest `half`，不新增状态；
    AI 表情默认不画嘴角弧，避免双嘴。
-7. **测试基线**：以 `python3 -m pytest -q` 当前结果为准；本文件生成时快照为
-   `645 passed`（真干净 venv `626 passed, 1 skipped`）。数字不是合同值，
-   复测后请更新 frontmatter 的 `verified_at` 与 `passed`。
+7. **测试基线**：本地回执为 `705 passed`、干净 venv `686 passed, 1 skipped`；
+   发布回执另计。以实际复测为准，复测后同步更新 frontmatter 和 §5。
 
 ---
 
@@ -311,10 +314,10 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 {
   "project": "Desktop-Pet-Cutter-Generator",
   "date": "2026-11-27",
-  "baseline": {"origin_main": "1cfa1d7", "head": "1cfa1d7", "tags": 7, "worktree": "uncommitted"},
+  "baseline": {"origin_main": "ea591d4", "head": "ea591d4", "tags": 8, "worktree": "uncommitted"},
   "tests": {"source": "python3 -m pytest -q", "verified_at": "2026-11-27",
-            "passed": 645, "qtfree_sim": "626 passed, 1 skipped（真干净 venv）", "failed": 0,
-            "skipped_gui_modules": 1},
+            "passed": 705, "qtfree_sim": "686 passed, 1 skipped（本地工作树回执）", "failed": 0,
+            "skipped_gui_modules": 1, "release_receipt": "ea591d4: 646 / 627+1skip"},
   "counts": {"unique_features": 71, "origin_main_reviewed": 41,
              "local_unreviewed": 30, "open_tier1": 2,
              "waiting_conditions": 5, "waiting_authorization": 0,
@@ -330,7 +333,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
       "FEAT-MCP-001", "FEAT-MCP-002", "FEAT-MCP-003", "FEAT-MCP-004", "FEAT-MCP-005",
       "FEAT-ASSET-011", "FEAT-PET-020", "FEAT-PET-021", "FEAT-PET-023", "FEAT-AI-016", "FEAT-AI-017", "FEAT-AI-018"]
   },
-  "default_off": ["chat", "mcp.ask_pet", "cloud", "cloud.inbox", "voice", "routing", "agent",
+  "default_off": ["chat", "chat.search", "chat.web_search", "mcp.ask_pet", "cloud", "cloud.inbox", "voice", "routing", "agent",
                   "multi_agent", "meeting", "chat.usage_log", "cutout.text_guide", "ai_expression"],
   "protected_zero_diff": ["anim.py", "arbiter.py", "manifest_io.py", "manifest.schema.json", "effect_table.json", "expr_state.py", ".github/workflows/"],
   "protected_hash_algo": "sha256",
@@ -346,7 +349,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   "scope": "local_worktree_only",
   "review_state": "unreviewed_feature_batch",
   "feature_batches_unreviewed": 15,
-  "tests_delta_from_1cfa1d7": "+230 (415 -> 645)",
+  "local_tests_delta_from_r0_receipt": "+59 (646 -> 705)",
   "commit_state": "uncommitted",
   "top_blockers": ["TIER1-01", "TIER1-02", "ISSUE-013"]
 }
@@ -354,12 +357,41 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 
 ---
 
-## 6. 未审功能批次汇总（push 前必须补回执）
+## 6. 未审功能批次汇总（授权与三档状态回执仍待补）
 
-`origin/main = 1cfa1d7` 的测试基线是 415 passed；当前工作树 645 passed，差 +230。
-以下批次都在本地工作树里，**未按 R2/R3 的批次回执形式验收，也未 push**。
-对应 29 条 `FEAT-*` 一律为 `local_unreviewed`：代码/入口/测试存在，但**不代表用户
-已验收，也不计入 §2 任何一档**；只有补完批次回执并 push 后才转 `released_reviewed`。
+`origin/main` 已由 `1cfa1d7` 推进到 `ea591d4`（C0–C9 共 10 个 commit），
+R0 的发布回执为系统 646 passed、干净 venv 627 passed + 1 skipped。UB-01~UB-15 的代码已按批次推送，但
+**授权依据与三档状态回执仍未逐批补齐**，所以对应 `FEAT-*` 继续标
+`local_unreviewed`：代码 / 入口 / 测试存在，不代表用户已逐字验收，也不计入
+§2 任何一档。补完回执后才转 `released_reviewed`。
+
+### 6.1 R0 发布口径（2026-11-27）
+
+- **批次制**：本轮是「每批 feat + test 同 commit，docs 单独一批（C9）」，
+  不是早先的 feat / test / docs 三段制；后续核对请按批次看，不要拿三段制套。
+- **tag 分写**：annotated `v0.3.3` 的对象 id 是 `21504406…`，指向 commit
+  `ea591d4`；对象 id 与 commit 不得混用。旧 7 条 tag 未动，现共 8 条。
+- **发布范围**：`origin/main = ea591d4`，本批记忆治理 UI 与文档订正仍未
+  commit / 未 push。
+
+### 6.2 R0 四条补钉（已核实）
+
+1. **人设头号断言**：`test_three_voices_still_converge_in_one_round` 与
+   `test_three_cards_reach_prompt_and_still_converge_in_one_round` 单跑 2 passed；
+   四题（1+1 / 2+2 / 2+3 / 佩奇四岁）× 三种口吻（sharp / warm / calm），
+   每题 `converged=True`、`rounds==1`、`calls==3`、`conflicts==[]`；后者逐次断言
+   进 prompt 的内容含 `[persona]`，防「卡加载了却没注入」的假绿。
+2. **联网搜索默认态**：`chat.search` 默认 `false`，是第五个独立开关，与
+   `chat.enabled` 互不合并；未开启时 `_search_spec()` 返回 `None`、请求体不带
+   搜索字段。`default_off` 已补 `chat.search`。
+3. **`ask_pet` 出处**：v0.2.2 授权的是五工具白名单；第六个 `ask_pet` 于
+   2026-11-23 按用户「加，默认关闭」新增。需 `mcp.allow_ask=true` 且
+   `chat.enabled=true` 双开关同时成立，关闭时零请求。
+4. **C8 接线范围**：接的是「UI 配置入口 → `chat_worker` → `chat_provider` /
+   `agent_core`」与 `cloud_office` 的就绪 / 发送调用点；三档实际为
+   **已实现 + 已接线 + 默认关**，不是「未接 UI」。`arbiter.py` 零 diff。
+- **干净 venv 口径**：`import PyQt6` → `ModuleNotFoundError`，使用 `MPLBACKEND=Agg`；
+  R0 发布回执为 627 passed + 1 skipped，跳过的 `test_pet_window_mouth.py` 含 19 个节点。
 
 | 批次 | 范围 | 主要文件 / 测试 | 授权依据 | 尚未收口 |
 |---|---|---|---|---|
@@ -385,25 +417,24 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   `manifest.schema.json` / `effect_table.json` / `expr_state.py` / `.github/workflows/`
   对 `1cfa1d7` 的 `git diff --name-only` 为空；6 个文件的 SHA256 与 frontmatter 一致，
   `tests.yml` 目录拼接 SHA256 为 `2f1b3cd6…`。
-- **共同边界**：UB-01~UB-15 全部未 push、未验收；默认零网络、零新依赖、零权重；
-  任何仓库内素材/manifest 写入仍走 `upgrade_core.commit_changes()`。
+- **共同边界**：UB-01~UB-15 已随 R0 的 C0–C9 push；授权与三档状态回执仍未
+  逐批补齐、未验收；默认零网络、零新依赖、零权重；任何仓库内素材 / manifest
+  写入仍走 `upgrade_core.commit_changes()`。
 - **2026-11-27 复核**：真干净 venv（Python 3.10.12、五包、`PyQt6` 为
-  `ModuleNotFoundError`）626 passed + 1 skipped；系统环境 645 passed；保护文件零 diff，
+  `ModuleNotFoundError`）636 passed + 1 skipped；系统环境 655 passed；保护文件零 diff，
   6 个 SHA256 与 frontmatter 一致。
 - **未接线项**：真实 API / 真实模型 E2E 未跑（只有 fake / 注入 opener）；
   IDE 侧 MCP 未联调；`ask_pet` 六工具边界仍需单独复核。
-- **工作树未跟踪项不止 `docs/images/`**：还包括 `.trae/`、UB 新增的
-  `chat_history_*` / `expr_frames_*` / `model_profiles.py` / `auth_ui.py` /
-  `multi_agent_ui.py`、15 个新测试文件与本文件。push 时必须按显式路径逐项纳入，禁用 `git add -A`；
+- **落地方式**：R0 已按显式路径逐批纳入（C0–C9），禁用 `git add -A`；
   **`docs/images/` 不纳入**，保持未跟踪（见 `HANDOFF_V011.md`、`ASSETS.md`）。
 
-### push 前门槛（一次跑完，不拆轮）
+### R0 发布回执（已完成）
 
-1. 真干净 venv 五包 + `MPLBACKEND=Agg` 实测，且 `import PyQt6` 为 `ModuleNotFoundError`；
-   2026-11-27 已通过（622 + 1 skipped）；push 前复跑留证。
-2. `python3 -m pytest -q` 复测并写入回执（当前 645）。
+1. 真干净 venv 五包 + `MPLBACKEND=Agg`：发布回执 627 passed + 1 skipped，
+   `import PyQt6` 为 `ModuleNotFoundError`。
+2. 系统环境 `python3 -m pytest -q`：发布回执 646 passed。
 3. 保护 7 项自 `1cfa1d7` 零 diff；SHA256 断言通过（见 frontmatter）。
-4. 交付物按上节清单逐项 `git add`（显式路径，禁用 `git add -A`；新测试是 **13 个**，
-   含 UB-15 的 5 个核心测试 + 1 个 Qt-free 接线守卫）；**`docs/images/` 不纳入**，保持未跟踪；7 条 tag 不动。
-5. 补 UB-01~UB-15 的汇总回执：各自授权、边界、未接线项。
-6. 一次 `git push`；回执给新 `origin/main`、commit 列表、五项 Go、未并项。
+4. 一次 push 完成：`origin/main = ea591d4`（C0–C9 共 10 个 commit），
+   annotated `v0.3.3`（对象 `21504406…` → commit `ea591d4`），现共 8 条 tag。
+5. 未并项：主动性、多模态截图仍未开工；记忆治理 UI 本轮单独补接线，
+   不扩状态源。
