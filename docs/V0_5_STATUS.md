@@ -1,0 +1,228 @@
+# v0.5.0 项目状态
+
+> 生成日期：2026-12-01
+> 口径：以已提交、已打标签、已推送的代码与测试为准，不描述愿望。
+> 版本号：`v0.5.0`（不是 v5.0）。
+> 本文件随下一批 docs 订正；功能基线仍为 `a838e88`，本批零代码、零新 tag。
+
+## 1. 一句话
+
+v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层）**、**记忆写回管道**、**双向 0–5 心关系矩阵**；其余全部挂在 v0.4.0 的 `multi_agent_runtime` / `chat_provider` / `playback_gate` / `persona_card` / `memory_store` 上。`arbiter.py` 与保护 7 项零 diff。
+
+## 2. 版本与提交
+
+| 项 | 值 |
+|---|---|
+| 功能提交 | `5a79e7c` feat(v0.5.0): 增加性格形式层、记忆写回管道与双向关系矩阵 |
+| 文档回执 | `a838e88` docs(v0.5.0): 回填交接、变更与项目状态 |
+| annotated 标签 | `v0.5.0` |
+| 标签对象 id | `370c45d8731ca7fcb4349b350f39db54d3959aed` |
+| 标签指向 commit | `a838e88e2a50fed00824a00b5cfd2fdecee670d6` |
+| 本地 tag 总数 | 10 |
+| 远端 tag 总数 | 10（实测 `git ls-remote --tags origin`） |
+| 归属 | 10 = 旧 8 条 + `v0.4.0` + `v0.5.0`；两条均已推送 |
+
+> `HANDOFF_V0_4.md` 曾记 v0.4.0「打标签、未推送」；实测远端已有 `v0.4.0`，该条已被后续推送覆盖，以本节为准。
+
+## 3. 三个新开关（默认关、彼此独立）
+
+```json
+"persona_v5":        { "enabled": false },
+"memory_autowrite":  { "enabled": false, "distill_every": 5 },
+"relation":          { "enabled": false }
+```
+
+| 开关 | 打开后 | 关闭后 |
+|---|---|---|
+| `persona_v5.enabled` | 人设卡追加 2–3 层「触发 / 表达 / 收回」；故事层按双门槛注入 | 不读 `layers`、不读 `lore` |
+| `memory_autowrite.enabled` | 每轮追加 `.raw`，每 `distill_every`（默认 5）轮蒸馏 | 零写盘、零调用 |
+| `relation.enabled` | 双向心数、口吻、冲突 / 回升 / 解锁生效 | 不读 `relations` |
+
+三开关全关时：零写盘、零请求、不读 `lore` / `relations`，prompt 与 v0.4.0 **逐字一致**。三者不与 `chat.enabled` / `entertainment.enabled` / `chat.search` 合并。蒸馏复用已启用的 `chat_provider`，不新增 host / key / 网络面。
+
+## 4. 测试与验收
+
+### 4.1 三组数字的关系
+
+| 环境 | 结果 | 说明 |
+|---|---|---|
+| 离屏全量（有 PyQt6） | `796 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q` |
+| 干净 venv（无 PyQt6） | `768 passed / 7 skipped / 2 failed`（合计 777） | `/tmp/petvenv2`，CI 五包，见 4.4 |
+| 差值 | `796 − 777 = 19` | 两个模块级 skip 文件把 21 个用例（19 + 2）折成 2 个 skip 节点，净少 19 个节点 |
+
+- `test_pet_window_mouth.py` 19 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
+- `test_v050_gui.py` 2 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
+- 21 个用例 − 2 个 skip 节点 = 19，与 `796 − 777` 对齐。
+
+### 4.2 七个 skip 是谁
+
+| 位置 | 数量 | 原因 |
+|---|---|---|
+| `tests/test_pet_window_mouth.py:17` | 1（模块级，覆盖该文件 19 用例） | 干净 venv 无 PyQt6，按 D 档整文件 skip |
+| `tests/test_v050_gui.py:14` | 1（模块级，覆盖该文件 2 用例） | `importorskip("PyQt6")` |
+| `tests/test_v032_meeting.py:469` | 1 | `importorskip("PyQt6.QtCore")` |
+| `tests/test_v032_meeting.py:535` | 2 | 同上 |
+| `tests/test_v032_meeting.py:559` | 1 | 同上 |
+| `tests/test_v032_meeting.py:583` | 1 | 同上 |
+
+与 v0.3.3「skip 恒 1」的差异来源：本版新增 `test_v050_gui.py`（1 个模块级 skip），且 `test_v032_meeting` 的 4 处 `importorskip` 节点一直存在，只是此前未逐条登记。
+
+### 4.3 两项 failed 的处置（P0-1 选 A：留痕）
+
+| 用例 | 位置 | 原因 |
+|---|---|---|
+| `test_expert_worker_search_only_feeds_host_summary` | `tests/test_v032_meeting.py:776` | 用例内直接 `from PyQt6.QtCore import QCoreApplication`，未走 `importorskip` |
+| `test_expert_worker_search_skipped_when_not_ready` | `tests/test_v032_meeting.py:826` | 同上 |
+
+- 两项均为既有用例，非 v0.5.0 引入；触发条件是干净 venv 无 PyQt6。
+- 本批按 **A 方案**处置：不改代码、不补守卫、不重跑、不重打已推送的 annotated tag。
+- 代价如实登记：**五项 Go ③ 本期未通过；C-1「真干净 venv 全绿」口径本期未闭合**，不能包装成全绿。
+
+### 4.4 「Qt-free 环境」定义与边界
+
+- 定义：`/tmp/petvenv2`（Python 3.10.12），只装 CI 五包 `numpy / opencv-python-headless / pillow / matplotlib / pytest`，无 PyQt6。
+- 它验证的是「无 Qt 依赖的纯逻辑节点仍可收集、可跑」；**不等同于五项 Go 全绿**，也不得单独冒充 C-1 验收证据。
+- 另有一种 `PYTHONPATH` 注入空 `PyQt6` 包的模拟：结果为 `768 passed / 5 skipped / 2 failed / 2 collection errors`。它与干净 venv 的通过 / 失败一致，但 skip 记账不同，**不作为验收口径**。
+
+### 4.5 干净 venv 回执
+
+```bash
+$ /tmp/petvenv2/bin/python -c "import PyQt6"
+ModuleNotFoundError: No module named 'PyQt6'
+
+$ cd /home/wxx/my_project/Desktop-Pet-Cutter-Generator
+$ MPLBACKEND=Agg /tmp/petvenv2/bin/python -m pytest -q
+2 failed, 768 passed, 7 skipped in 2.11s
+```
+
+五包安装命令：
+
+```bash
+python3 -m venv /tmp/petvenv2
+/tmp/petvenv2/bin/python -m pip install numpy opencv-python-headless pillow matplotlib pytest
+```
+
+### 4.6 保护 7 项零 diff
+
+基线自 `ea591d4` 前移至 `v0.4.0`（v0.4.0 之后的提交才纳入本版比较范围）。
+
+```bash
+git diff --name-only v0.4.0 -- desktop_pet/anim.py desktop_pet/arbiter.py \
+  desktop_pet/manifest_io.py desktop_pet/manifest.schema.json \
+  desktop_pet/effect_table.json desktop_pet/expr_state.py .github/workflows
+# 输出空
+
+git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py \
+  desktop_pet/manifest_io.py desktop_pet/manifest.schema.json \
+  desktop_pet/effect_table.json desktop_pet/expr_state.py .github/workflows
+# 输出空
+```
+
+## 5. 新增模块与字段校验口径
+
+| 模块 | 职责 |
+|---|---|
+| `desktop_pet/persona_lore.py` | 故事条目白名单、双门槛（心数 + 熟悉度）+ 当前输入触发词、最多 3 条、只注入 `fact` / `sayable` |
+| `desktop_pet/relation_store.py` | 双向心数矩阵、`0..5` clamp、冲突 / 回升 / 衰减 / 解锁、`source: code`、只读 `_stance` |
+| `desktop_pet/memory_writer.py` | `.raw` 每轮追加、每 N 轮蒸馏、`pending` 补写、0.92 去重、`supersede` 留旧版、三类隔离、召回打分 |
+| `desktop_pet/persona_context.py` | 给单聊与娱乐讨论共用 `[relation]` / `[tone]` / `[lore]` 段 |
+| `desktop_pet/persona_editor_ui.py` | 人设编辑两个 tab：性格形式层 / 故事层（含门槛与 `sayable` 预览） |
+
+**字段校验的实际行为（本版 = 整卡作废）**：
+
+- `persona_card.py:225`：`set(raw) - FIELD_KEYS` 非空 → `normalize_persona` 返回 `None`；`load_persona` 随之返回 `None`，运行时回默认口吻。即「未知字段 → 整卡作废」。
+- `persona_card.py:191`：`layers` 的击穿条件命中 `BREAK_BANNED`（`persona_card.py:52`）→ 抛 `ValueError` → 同样整卡作废。
+- 这与 `chat_contract.clamp()`（`chat_contract.py:241`）不同：`clamp` 是**字段级回落**（越界 `emotion → normal`、`action → none`），不丢整条回复。
+- 差异属设计边界，不回滚、只留痕：人设卡是用户手写配置，坏卡整张回默认口吻比「悄悄丢一个字段继续跑」更容易发现。
+- 词表只是**兜底**，不是主闸：主闸是 `layers` 三格只收形态触发的结构校验 + 故事层双门槛；字符串启发式防不住「来处」「那叠纸」「以前待过的地方」，不要把它当唯一防线。
+
+## 6. 功能清单与规则
+
+| 能力 | 行为 |
+|---|---|
+| 人设两层 | `<sku>__<stem>.json` 形象级；`layers` 2–3 层，每层恰好 `trigger` / `expression` / `break_condition`；击穿条件含身世、童年、遭遇等事件词整卡作废（兜底，非主闸） |
+| 故事层 | 当前输入出现 `trigger` 且 `min_hearts` / `min_familiarity` 同时满足才注入；最多 3 条；只给 `fact` + `sayable`；`unsayable` 永不进 prompt；`inferred` 不注入 |
+| 记忆管道 | `.raw` 0 调用追加 → 每 N 轮蒸馏 → 失败入 `pending` 下轮补写 → 0.92 去重 → 同 `key` 新事实 `supersede` 旧条并保留旧版本 → owner / pet / meeting 三类物理隔离；`inferred` 标 `unverified` 且不召回 |
+| 去重实现 | 0.92 相似度是**字符二元组字面去重**，不是语义余弦；与蓝图借用的语义去重不同，登记为**实现降级** |
+| 关系矩阵 | 每对双侧 0–5 心、`source: code`；新形象对 owner 与所有已有形象双侧各 2 |
+| 互揭短 | 双向严格 0 才触发；只用已解锁 `sayable`，不碰 `unsayable`、不编新身世、不扩散到 owner；单向 0 不触发 |
+| prompt 顺序 | `[persona] → [relation] → [tone] → [lore] → 当前输入`；空段时与 v0.4.0 逐字一致 |
+| UI | 记忆治理窗口新增只读「关系」页；娱乐席位右键「对 TA 的态度（只读）」「调解 +1 心」；人设编辑新增两个 tab |
+| 导出 | 历史 Markdown 导出新增「关系附录」；不导出 episodes 原文 |
+
+`[tone]` 的生成归属：由代码按 `hearts` 查**封闭六档表**（`relation_store.py:226`）得出，纯值驱动、不由模型生成、不含心数自评；与 `[relation]` 同属 `source: code`，模型只读。
+
+### 6.1 关系事件规则
+
+| 事件 | 触发 | 变化 | 边界 |
+|---|---|---|---|
+| 冲突 | 只读 `multi_agent_runtime._stance` + 可观察措辞 | 该对 −1 | 单场每对最多 −1；按档 −1，不连掉、不跨档跳过；同场冷却；下限 0 |
+| 正常沟通 | 无冲突的一轮 | `familiarity +1`；达阈值只解锁对方 `known_lore` | 解锁只加「知道」，不自动进 prompt |
+| 回升 | 连续 3 轮无冲突 | +1 | 上限 5；同场冷却 |
+| 调解 | 席位菜单「调解 +1 心」 | 被调解方 +1 | 上限 5；只改一侧；写 `source: user_explicit` |
+| 衰减 | 长时间无互动（默认 7 天） | −1 | 下限 1；0 只能由冲突打出 |
+
+## 7. 数据落点（全部 0600，不进仓库）
+
+```
+~/.config/desktop_pet/persona/<sku>__<stem>.json     人设卡（缺省回落 <sku>.json）
+~/.config/desktop_pet/lore/<sku>__<stem>.json        故事条目
+~/.config/desktop_pet/relations/<sku>__<stem>.json   双向心数 / 熟悉度 / known_lore / cooldown
+~/.config/desktop_pet/memory/<sku>__<stem>__owner.json
+~/.config/desktop_pet/memory/<sku>__<stem>__pet__<other>.json
+~/.config/desktop_pet/memory/<sku>__<stem>__meeting.json
+~/.config/desktop_pet/memory/.raw/YYYY-MM-DD.jsonl
+~/.config/desktop_pet/memory/.pending/pending.jsonl
+```
+
+`<sku>__<stem>` 形象级隔离：A 的 episodes 不进 B 的请求。旧 `<sku>.json` 只作人设 / 音档兜底，关系与记忆不回退。
+
+## 8. 离屏演示结果
+
+| 演示项 | 结果 |
+|---|---|
+| 三开关全关 | prompt 逐字一致 `True`；不出现 `[relation]` / `[lore]`；`on_turn` 连续三轮各返回 `0`（0 = 本轮落盘条数；关闭时不读、不写、不调用），记忆目录 0 文件 |
+| 人设两层 | `[persona]` 追加两条「层次」；v5 关时不出现「层次」 |
+| 关系 + 口吻 + 故事 | `[relation] hearts: 3 target: owner` → `[tone]` 为代码查表输出 → `[lore]` 命中「下雨」；门槛为 `hearts=3 ≥ min_hearts=2` 且 `familiarity=2 ≥ min_familiarity=1`，两数同时满足 |
+| 故事边界 | `unsayable` 未泄漏；未命中时整段为空串 |
+| 冲突 | 2 → 首次 1 → 同场再来仍 1（冷却）→ 新场 0 |
+| 双向 0 揭短 | 仅双向 0 触发，只引用已解锁 `sayable`；单向 0（一侧 0、一侧非 0）**不触发** |
+| 记忆 | 5 轮 `.raw` 蒸馏出 1 条 episode，仅落 `demo__idle__owner.json`；其它形象目录不存在；召回可用 |
+
+## 9. 断言覆盖清单
+
+| # | 断言 | 状态 |
+|---|---|---|
+| 1 | 三开关全关时 prompt 与 v0.4.0 逐字一致 | 已覆盖 |
+| 2 | `unsayable` 永不进 prompt / 不泄漏 | 已覆盖 |
+| 3 | `fact` 只作知识，不被复述成第一人称身世 | 模板只给 `fact` + `sayable` 并禁止补充未登记过去；**无独立自动断言**，本批零代码，登记为待补节点 |
+| 4 | 双向严格 0 才触发互揭短 | 已覆盖（`both_zero` + 互揭短测试） |
+| 5 | 单向 0 不触发互揭短 | 演示核对：一侧 0、一侧 2 时 `both_zero=False`，互揭短段为空 |
+| 6 | `inferred` 条目不参与召回 / 人格 / 关系 | 已覆盖 |
+
+## 10. 已知限制 / 未验证
+
+- **C-1 清洁口径未闭合**：干净 venv 有 2 项既有 `test_v032_meeting` 失败（见 4.3），本批按 A 方案留痕，不改代码、不重打 tag。
+- 真实声卡播放、嘴型同步、Win/mac、真实 TTS、12 席长稳沿用 v0.4.0 未验证项。
+- 关系衰减只做下限保护，不做完整遗忘曲线；`A-MEM` 式记忆演化不做。
+- `inferred` 条目只落盘展示，不自动转正；无「改判来源」入口。
+- 续跑从磁盘读关系只读值，不重写 `hearts`；历史导出只带关系快照。
+- 故事注入只扫当前输入，不做跨轮递归扫描。
+
+## 11. 下一版候选（v0.5.1，尚未开始）
+
+- 关系页增加按席位的双向矩阵筛选与时间线。
+- **episodes 语义召回**接入娱乐讨论（当前只接单聊）。
+- 衰减调度（启动时 / 每日一次）与用户可见的「变冷」提示。
+- 真实设备上的语音链路联调，不再只靠 fake player。
+
+> 「沟通越多越了解对方故事」本期已交付：由 relation 层 `familiarity → known_lore` 解锁实现，不属于缺口。上面第 2 条仅指 **episodes 语义召回**接入娱乐讨论，属增强项。
+
+## 12. 相关文档
+
+四份文档的功能事实基线为 `a838e88`；本批 docs 订正了其中与实测不一致的测试 / 基线口径，以本文件为准。
+
+- [HANDOFF_V0_5.md](HANDOFF_V0_5.md)：交接、数据落点、行为口径
+- [CHANGELOG.md](CHANGELOG.md)：v0.5.0 变更条目
+- [PROJECT_STATUS.md](PROJECT_STATUS.md)：全量功能 ID 与状态计数
+- [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md)：能力地图与配置速查

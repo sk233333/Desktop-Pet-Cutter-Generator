@@ -9,11 +9,12 @@ review_state: released_v0_5_0
 baseline:
   scope: release_v0_5_0
   scope_note: "v0.5.0 功能提交 5a79e7c；文档回执提交紧随其后并打 annotated 标签 v0.5.0；origin/main 以 git log -1 为准。"
-  origin_main: 5a79e7c
-  head: 5a79e7c
-  head_note: "v0.5.0 功能提交；查看当前提交用 git log -1，查看版本用 git describe --tags。"
+  origin_main: a838e88
+  head: a838e88
+  head_note: "v0.5.0 文档回执提交；查看当前提交用 git log -1，查看版本用 git describe --tags。"
   tags: 10
-  protected_since: ea591d4
+  tags_remote: 10
+  protected_since: v0.4.0
   protected_hash_algo: sha256
   protected_note: "断言基线是 tests/test_sway_fields.py:_PROTECTED_SHA256（SHA256）；manifest_io.py / manifest.schema.json 于 v0.3（33264c4）按授权重订；expr_state.py 于 7531ff3 恢复零字节保护。c14c92c… 是 git blob SHA-1，不是断言哈希。"
   protected_hashes_sha256:
@@ -29,10 +30,10 @@ tests:
   verified_at: 2026-12-01
   passed: 796            # v0.5.0 全量（离屏，含 GUI 用例）
   gui_passed: 60         # test_pet_window_mouth.py + test_v032_meeting.py + test_v050_gui.py
-  qtfree_sim: "MPLBACKEND=Agg 下新增 18 项 Qt-free 测试全过；屏蔽 PyQt6 模拟 768 passed / 7 skipped / 2 项既有 test_v032_meeting 失败"
-  skipped_modules: 0
+  qtfree_sim: "干净 venv /tmp/petvenv2（Python 3.10.12，CI 五包，无 PyQt6）：MPLBACKEND=Agg 下 768 passed / 7 skipped / 2 failed；2 failed 为既有 test_v032_meeting:776/826，C-1 全绿口径未闭合。PYTHONPATH 空 PyQt6 包的模拟为 768/5/2 + 2 collection errors，非验收口径"
+  skipped_modules: 2     # 干净 venv 下两个模块级 skip：test_pet_window_mouth / test_v050_gui
   delta_note: "v0.5.0 全量 796；新增 18 项纯逻辑 + 2 项 GUI 测试；保护 7 项零 diff"
-  release_receipt: "5a79e7c: 796 passed（离屏）；GUI 60 passed；Qt-free 新增 18 passed"
+  release_receipt: "5a79e7c: 796 passed（离屏）；GUI 60 passed；干净 venv 768/7/2，C-1 未闭合"
 counts:
   unique_features: 71
   origin_main_reviewed: 41   # 1cfa1d7 已放行范围内
@@ -76,14 +77,19 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - 功能提交：`5a79e7c feat(v0.5.0): 增加性格形式层、记忆写回管道与双向关系矩阵`；
   标签：`v0.5.0`（annotated，打在其后的文档回执提交上，对象 id 与指向 commit 分写）。
 - 测试：`QT_QPA_PLATFORM=offscreen python3 -m pytest -q` → **796 passed**；
-  GUI 60 passed（新增 `test_v050_gui.py` 2 项）；`MPLBACKEND=Agg` 下新增
-  18 项 Qt-free 测试全过；屏蔽 PyQt6 模拟 768 passed / 7 skipped，
-  2 项既有 `test_v032_meeting` 在 import 阶段触碰 PyQt6（非本版引入）。
+  GUI 60 passed（新增 `test_v050_gui.py` 2 项）。干净 venv
+  `/tmp/petvenv2`（Python 3.10.12，CI 五包，无 PyQt6，`import PyQt6` →
+  `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下为 **768 passed / 7 skipped /
+  2 failed**：2 failed 为既有 `test_v032_meeting.py:776/826` 直接 import
+  `PyQt6.QtCore`，非本版引入；按 P0-1 选 A 留痕，**C-1 真干净 venv 全绿
+  口径本期未闭合**。`PYTHONPATH` 注入空 PyQt6 包的模拟为 768 / 5 / 2 +
+  2 collection errors，不作为验收证据。
+- 保护 7 项零 diff（基线自 `ea591d4` 前移至 `v0.4.0`，工作树与
+  `v0.4.0..HEAD` 两条 `git diff --name-only` 均为空），`arbiter.py` 零 diff。
 - 主要新增：性格形式层 / 故事层按需注入、记忆 `.raw → 蒸馏 → pending →
   episodes` 管道、双向 0–5 心关系、冲突 / 回升 / 解锁 / 衰减、双向 0 揭短、
   六档口吻、记忆治理「关系」页、席位右键态度 / 调解、导出关系附录。
 - 三个开关默认关且彼此独立；全关时 prompt 与 v0.4.0 逐字一致。
-- 保护 7 项零 diff，`arbiter.py` 零 diff；`requirements.txt` 未混入本批。
 - 未验证：真实声卡 / 嘴型同步、Win/mac、真实 TTS、12 席长稳；
   沿 v0.4.0 口径，详见 `docs/HANDOFF_V0_5.md`。
 
@@ -320,7 +326,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
    `arbiter.request()`，时间轴用 `set_timeline_blink()`。
 2. **保护文件**：`anim.py`、`arbiter.py`、`manifest_io.py`、
    `manifest.schema.json`、`effect_table.json`、`expr_state.py`、
-   `.github/workflows/` 自 `ea591d4` 零 diff（工作树未提交）；改动需单独授权。
+   `.github/workflows/` 自 `v0.4.0` 零 diff（工作树与 `v0.4.0..HEAD` 两条校验均为空）；改动需单独授权。
    断言基线是 `tests/test_sway_fields.py::_PROTECTED_SHA256`（SHA256），逐文件值见
    frontmatter。`manifest_io.py` / `manifest.schema.json` 的 SHA256 在 `33264c4`
    按授权同 commit 重订；`expr_state.py` 自 `7531ff3` 恢复零字节保护。
@@ -339,8 +345,11 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
    sleepy/sad→half、angry→surprise），AI 输出仍走 `derive_allowed()` 白名单；
    时间轴「半眼」列只写 manifest `half`，不新增状态；
    AI 表情默认不画嘴角弧，避免双嘴。
-7. **测试基线**：本地回执为 `705 passed`、干净 venv `686 passed, 1 skipped`；
-   发布回执另计。以实际复测为准，复测后同步更新 frontmatter 和 §5。
+7. **测试基线**：v0.5.0 离屏全量为 `796 passed`（GUI 60）；干净 venv
+   `/tmp/petvenv2`（无 PyQt6，`MPLBACKEND=Agg`）为 `768 passed / 7 skipped /
+   2 failed`，2 failed 为既有 `test_v032_meeting`，按 P0-1 选 A 留痕，
+   **C-1 全绿口径本期未闭合**，不得包装成全绿。以实际复测为准，复测后同步更新
+   frontmatter 和 §5。
 
 ---
 
@@ -350,10 +359,12 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 {
   "project": "Desktop-Pet-Cutter-Generator",
   "date": "2026-12-01",
-  "baseline": {"origin_main": "2957da3", "head": "2957da3", "tags": 9, "worktree": "clean"},
+  "baseline": {"origin_main": "a838e88", "head": "a838e88", "tags": 10, "tags_remote": 10, "worktree": "docs_batch_pending"},
   "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-01",
-            "passed": 776, "gui_passed": 58, "qtfree_sim": "未在 v0.4.0 单独重跑；全量已含 GUI 用例", "failed": 0,
-            "skipped_gui_modules": 0, "release_receipt": "342ed2f: 776 passed（离屏）/ GUI 58"},
+            "passed": 796, "gui_passed": 60,
+            "clean_venv": "768 passed / 7 skipped / 2 failed（/tmp/petvenv2，无 PyQt6；C-1 未闭合）",
+            "qtfree_sim": "PYTHONPATH 空 PyQt6 包：768 passed / 5 skipped / 2 failed / 2 collection errors；非验收口径",
+            "failed": 2, "skipped_gui_modules": 2, "release_receipt": "5a79e7c: 796 passed（离屏）/ GUI 60"},
   "counts": {"unique_features": 71, "origin_main_reviewed": 41,
              "local_unreviewed": 30, "open_tier1": 2,
              "waiting_conditions": 5, "waiting_authorization": 0,
@@ -382,12 +393,11 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
     "expr_state.py": "ca4e6ee9ab087474b901c35712a09545657a52061395b65e618729fe4b7ba638"
   },
   "workflow_sha256": "2f1b3cd6b663b87cf373386ec417e92385e342baf08995e908774bf2c3314b3a",
-  "scope": "local_worktree_only",
-  "review_state": "unreviewed_feature_batch",
-  "feature_batches_unreviewed": 15,
-  "local_tests_delta_from_r0_receipt": "+59 (646 -> 705)",
-  "commit_state": "uncommitted",
-  "top_blockers": ["TIER1-01", "TIER1-02", "ISSUE-013"]
+  "scope": "release_v0_5_0",
+  "review_state": "released_v0_5_0",
+  "commit_state": "committed_tagged_pushed",
+  "top_blockers": ["TIER1-01", "TIER1-02", "ISSUE-013",
+                   "C-1 干净 venv 全绿未闭合（2 项既有 test_v032_meeting 失败）"]
 }
 ```
 

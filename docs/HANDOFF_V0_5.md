@@ -72,10 +72,18 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest -q
 
 - 新增 18 项纯逻辑测试 + 2 项 GUI 测试；fake provider 完成蒸馏 / pending 补写，
   不连真实 API / TTS / 网络。
-- Qt-free 模拟（`PYTHONPATH` 注入会抛 `ModuleNotFoundError` 的假 `PyQt6`）：
-  768 passed、7 skipped、2 failed；两项失败是既有 `test_v032_meeting` 在
-  import 阶段直接触碰 PyQt6，与 v0.5.0 改动无关。
-- 保护 7 项零 diff，`arbiter.py` 零 diff。
+- 干净 venv `/tmp/petvenv2`（Python 3.10.12，只装 CI 五包，无 PyQt6；
+  `import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下：
+  **768 passed / 7 skipped / 2 failed**。7 skipped 中 2 个是模块级
+  （`test_pet_window_mouth.py:17`、`test_v050_gui.py:14`），4 处来自
+  `test_v032_meeting`（`:469`、`:535`、`:559`、`:583`）。2 failed 是既有
+  `test_v032_meeting.py:776/826` 在用例内直接 `from PyQt6.QtCore import
+  QCoreApplication`，非本版引入；按 P0-1 选 A 留痕，**C-1 真干净 venv
+  全绿口径本期未闭合**。
+- 另一种 `PYTHONPATH` 注入空 `PyQt6` 包的模拟为 768 passed / 5 skipped /
+  2 failed / 2 collection errors；skip 记账不同，不作为验收证据。
+- 保护 7 项零 diff（基线自 `ea591d4` 前移至 `v0.4.0`，工作树与
+  `v0.4.0..HEAD` 两条 `git diff --name-only` 均为空），`arbiter.py` 零 diff。
 
 ## 7. 已知限制 / 未验证
 
