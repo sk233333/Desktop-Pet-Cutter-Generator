@@ -46,13 +46,15 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 | 环境 | 结果 | 说明 |
 |---|---|---|
-| 离屏全量（有 PyQt6） | `796 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q` |
-| 干净 venv（无 PyQt6） | `768 passed / 7 skipped / 2 failed`（合计 777） | `/tmp/petvenv2`，CI 五包，见 4.4 |
-| 差值 | `796 − 777 = 19` | 两个模块级 skip 文件把 21 个用例（19 + 2）折成 2 个 skip 节点，净少 19 个节点 |
+| 离屏全量（有 PyQt6，HEAD） | `801 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q` |
+| 干净 venv（无 PyQt6，HEAD） | `769 passed / 7 skipped / 2 failed`（合计 778） | `/tmp/petvenv2`，CI 五包，见 4.4 |
+| 差值 | `801 − 778 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点 |
 
 - `test_pet_window_mouth.py` 19 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
-- `test_v050_gui.py` 2 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
-- 21 个用例 − 2 个 skip 节点 = 19，与 `796 − 777` 对齐。
+- `test_v050_gui.py` 6 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
+- 25 个用例 − 2 个 skip 节点 = 23，与 `801 − 778` 对齐。
+- v0.5.0 tag 回执仍为 `796 passed`（当时 `test_v050_gui.py` 只有 2 个用例）；
+  HEAD 补齐记忆治理 UI 后新增 5 项测试（`test_v050_gui.py` 4 项 + 纯逻辑 1 项）。
 
 ### 4.2 七个 skip 是谁
 
@@ -152,7 +154,7 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 | 关系矩阵 | 每对双侧 0–5 心、`source: code`；新形象对 owner 与所有已有形象双侧各 2 |
 | 互揭短 | 双向严格 0 才触发；只用已解锁 `sayable`，不碰 `unsayable`、不编新身世、不扩散到 owner；单向 0 不触发 |
 | prompt 顺序 | `[persona] → [relation] → [tone] → [lore] → 当前输入`；空段时与 v0.4.0 逐字一致 |
-| UI | 记忆治理窗口新增只读「关系」页；娱乐席位右键「对 TA 的态度（只读）」「调解 +1 心」；人设编辑新增两个 tab |
+| UI | 记忆治理窗口汇总「记住…」条目与 episodes（对话 / 群聊 / 对某只），可新增 / 编辑 / 删除 / 清空；顶部三开关 + 蒸馏间隔写回 `agent.json`；关系页可初始化「对主人 2 心」并按目标手动校正；娱乐席位右键「对 TA 的态度（只读）」「调解 +1 心」；人设编辑新增两个 tab |
 | 导出 | 历史 Markdown 导出新增「关系附录」；不导出 episodes 原文 |
 
 `[tone]` 的生成归属：由代码按 `hearts` 查**封闭六档表**（`relation_store.py:226`）得出，纯值驱动、不由模型生成、不含心数自评；与 `[relation]` 同属 `source: code`，模型只读。六档是封闭枚举，模型无法用「请演得像 2 心」之类的话术绕过或改写心数。

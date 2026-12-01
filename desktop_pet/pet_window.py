@@ -2191,16 +2191,6 @@ class PetWindow(QWidget):
                 keep = 20
             if keep and len(self._chat_history) > keep:
                 self._chat_history = self._chat_history[-keep:]
-        remember = str(r.get("remember") or "").strip()
-        if remember:
-            try:
-                try:
-                    from .memory_store import append_memory, pet_key
-                except ImportError:
-                    from memory_store import append_memory, pet_key
-                append_memory(pet_key(self.sku, self.stem), remember)
-            except Exception:
-                pass
         if text:
             self._mark_speaking(min(12.0, 0.06 * len(text) + 0.6))
 

@@ -1,35 +1,41 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""长期记忆窗口：按桌宠浏览、编辑、删除或清空本地记忆。
+"""长期记忆窗口：按桌宠浏览、新增、编辑、删除或清空本地记忆。
 
-单独成模块是为了同时被编辑器（ui_app）和桌宠右键（pet_window）引用，
-避免 ui_app ←→ pet_window 的循环导入。数据只经 ``memory_store`` 操作
-同一份用户层 0600 文件；这里不新增状态源，也不碰 manifest / arbiter。
+记忆页同时汇总两类数据：
+
+* ``memory_store`` 的「记住…」条目（``<sku>--<stem>`` 单文件）；
+* ``memory_writer`` 的 episodes（``<sku>__<stem>__owner|pet|meeting.json``）。
+
+关系页只读展示双向心数与已知故事，并提供手动校正 / 初始化入口。
+所有数据仍只落 ``~/.config/desktop_pet/`` 下的 0600 文件，不新增状态源。
 """
 
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel,
-                             QLineEdit, QListWidget, QListWidgetItem,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog,
+                             QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QMessageBox, QPushButton, QSpinBox, QTabWidget,
                              QVBoxLayout, QWidget)
 
 try:
-    from .memory_store import (clear_memory, delete_entries, list_skus,
-                               load_memory, update_entry)
-    from .relation_store import (familiarity_of, hearts_of, load_relations,
-                                 relation_path, save_relations, set_hearts,
-                                 source_of, target_key)
-    from .memory_writer import load_episodes
+    from .memory_store import (append_memory, clear_memory, delete_entries,
+                               list_skus, load_memory, update_entry)
+    from .memory_writer import (clear_episodes, list_episode_files,
+                                load_episodes, save_episodes)
+    from .relation_store import (ensure_relations, familiarity_of, hearts_of,
+                                 load_relations, relation_path, save_relations,
+                                 set_hearts, source_of, target_key)
 except ImportError:
-    from memory_store import (clear_memory, delete_entries, list_skus,
-                              load_memory, update_entry)
-    from relation_store import (familiarity_of, hearts_of, load_relations,
-                                relation_path, save_relations, set_hearts,
-                                source_of, target_key)
-    from memory_writer import load_episodes
+    from memory_store import (append_memory, clear_memory, delete_entries,
+                              list_skus, load_memory, update_entry)
+    from memory_writer import (clear_episodes, list_episode_files,
+                               load_episodes, save_episodes)
+    from relation_store import (ensure_relations, familiarity_of, hearts_of,
+                                load_relations, relation_path, save_relations,
+                                set_hearts, source_of, target_key)
 
 
 def _stamp(at: str) -> str:
@@ -42,15 +48,15 @@ def _display(key: str) -> str:
 
 
 class MemoryWindow(QWidget):
-    """选桌宠 → 看记忆；可编辑单条、删除选中，或清空当前桌宠。"""
+    """选桌宠 → 看记忆；可新增、编辑单条、删除选中，或清空当前桌宠。"""
 
     def __init__(self, parent, skus=None, current: str = "", labels=None):
         super().__init__(parent)
         self.setWindowFlag(Qt.WindowType.Window, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle("长期记忆")
-        self.resize(640, 560)
-        self.setMinimumSize(500, 400)
+        self.resize(720, 620)
+        self.setMinimumSize(540, 460)
         self.setStyleSheet(
             "QWidget{background:#fbfdff;color:#3e4a5c;}"
             "QListWidget{background:#ffffff;border:1px solid #dfeaf8;"
@@ -66,14 +72,42 @@ class MemoryWindow(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 14)
-        root.setSpacing(10)
+        root.setSpacing(8)
 
         title = QLabel("长期记忆")
         title.setStyleSheet("font-size:18px;font-weight:800;color:#3f4d5f;")
         root.addWidget(title)
-        sub = QLabel("只存在本机（0600），按桌宠隔离；改写 / 删除只动这一份文件。")
+        sub = QLabel("只存在本机（0600），按桌宠隔离；改写 / 删除只动这一只的文件。")
         sub.setStyleSheet("color:#7b8798;")
         root.addWidget(sub)
+
+        flags = QHBoxLayout()
+        self.chk_memory = QCheckBox("自动记忆")
+        self.chk_memory.setToolTip(
+            "每轮把对话原文写入 .raw（0 次调用），每 N 轮蒸馏成 episodes。")
+        self.chk_memory.toggled.connect(
+            lambda on: self._set_flag("memory_autowrite", on))
+        flags.addWidget(self.chk_memory)
+        self.spin_every = QSpinBox()
+        self.spin_every.setRange(1, 50)
+        self.spin_every.setSuffix(" 轮蒸馏")
+        self.spin_every.setToolTip("自动记忆每多少轮蒸馏一次，默认 5。")
+        self.spin_every.valueChanged.connect(self._set_every)
+        flags.addWidget(self.spin_every)
+        self.chk_relation = QCheckBox("关系")
+        self.chk_relation.setToolTip(
+            "开启双向 0–5 心关系、口吻与冲突判定；默认关。")
+        self.chk_relation.toggled.connect(
+            lambda on: self._set_flag("relation", on))
+        flags.addWidget(self.chk_relation)
+        self.chk_persona = QCheckBox("人设两层")
+        self.chk_persona.setToolTip(
+            "开启性格形式层与故事层按需注入；默认关。")
+        self.chk_persona.toggled.connect(
+            lambda on: self._set_flag("persona_v5", on))
+        flags.addWidget(self.chk_persona)
+        flags.addStretch(1)
+        root.addLayout(flags)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("桌宠"))
@@ -99,12 +133,15 @@ class MemoryWindow(QWidget):
         self.list_items.setUniformItemSizes(False)
         self.list_items.setSelectionMode(
             QListWidget.SelectionMode.NoSelection)
-        self.list_items.itemDoubleClicked.connect(lambda *_: self._edit_selected())
+        self.list_items.itemDoubleClicked.connect(self._edit_item)
 
         tools = QHBoxLayout()
         self.btn_all = QPushButton("全选 / 取消")
         self.btn_all.clicked.connect(self._toggle_all)
         tools.addWidget(self.btn_all)
+        btn_add = QPushButton("新增")
+        btn_add.clicked.connect(self._add)
+        tools.addWidget(btn_add)
         self.btn_edit = QPushButton("编辑选中")
         self.btn_edit.clicked.connect(self._edit_selected)
         tools.addWidget(self.btn_edit)
@@ -136,14 +173,22 @@ class MemoryWindow(QWidget):
         self.list_rel.setWordWrap(True)
         rel_lay.addWidget(self.list_rel, 1)
         fix = QHBoxLayout()
-        fix.addWidget(QLabel("对主人"))
+        fix.addWidget(QLabel("对"))
+        self.cb_rel_target = QComboBox()
+        self.cb_rel_target.setMinimumWidth(120)
+        self.cb_rel_target.currentIndexChanged.connect(self._on_target_changed)
+        fix.addWidget(self.cb_rel_target)
         self.spin_hearts = QSpinBox()
         self.spin_hearts.setRange(0, 5)
         self.spin_hearts.setValue(2)
         fix.addWidget(self.spin_hearts)
         btn_fix = QPushButton("校正心数")
-        btn_fix.clicked.connect(self._fix_owner_hearts)
+        btn_fix.clicked.connect(self._fix_hearts)
         fix.addWidget(btn_fix)
+        btn_init = QPushButton("初始化关系")
+        btn_init.setToolTip("建立「对主人 2 心」；已有记录不会被覆盖。")
+        btn_init.clicked.connect(self._init_relations)
+        fix.addWidget(btn_init)
         fix.addStretch(1)
         btn_rel_refresh = QPushButton("刷新")
         btn_rel_refresh.clicked.connect(self._reload_relations)
@@ -158,6 +203,7 @@ class MemoryWindow(QWidget):
 
         self.status = QLabel("")
         self.status.setStyleSheet("color:#7b8798;")
+        self.status.setWordWrap(True)
         root.addWidget(self.status)
 
         btn_close = QPushButton("关闭")
@@ -169,7 +215,79 @@ class MemoryWindow(QWidget):
 
         self._extra_skus = [str(s) for s in (skus or []) if str(s)]
         self._labels = {str(k): str(v) for k, v in (labels or {}).items()}
+        self._rows: list[dict] = []
+        self._entries: list[dict] = []
+        self._sync_flags()
         self._fill_skus(current)
+
+    # ---------------------------------------------------------------- 开关
+    @staticmethod
+    def _load_cfg() -> dict:
+        try:
+            from .chat_contract import load_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config
+        try:
+            return load_agent_config()
+        except Exception:              # noqa: BLE001 —— 读配置失败按默认值
+            return {}
+
+    @staticmethod
+    def _block(cfg: dict, name: str) -> dict:
+        node = cfg.get(name)
+        return node if isinstance(node, dict) else {}
+
+    def _sync_flags(self):
+        cfg = self._load_cfg()
+        mem = self._block(cfg, "memory_autowrite")
+        every = mem.get("distill_every", 5)
+        try:
+            every = max(1, min(50, int(every)))
+        except (TypeError, ValueError):
+            every = 5
+        for widget, value in (
+                (self.chk_memory, mem.get("enabled") is True),
+                (self.chk_relation,
+                 self._block(cfg, "relation").get("enabled") is True),
+                (self.chk_persona,
+                 self._block(cfg, "persona_v5").get("enabled") is True)):
+            widget.blockSignals(True)
+            widget.setChecked(bool(value))
+            widget.blockSignals(False)
+        self.spin_every.blockSignals(True)
+        self.spin_every.setValue(every)
+        self.spin_every.blockSignals(False)
+
+    def _save_cfg(self, cfg: dict):
+        try:
+            from .chat_contract import save_agent_config
+        except ImportError:
+            from chat_contract import save_agent_config
+        try:
+            save_agent_config(cfg)
+        except OSError as exc:
+            QMessageBox.warning(self, "记忆设置", f"写入 agent.json 失败：{exc}")
+
+    def _set_flag(self, block: str, on: bool):
+        cfg = self._load_cfg()
+        node = cfg.get(block)
+        if not isinstance(node, dict):
+            node = {}
+            cfg[block] = node
+        node["enabled"] = bool(on)
+        if block == "memory_autowrite":
+            node.setdefault("distill_every", self.spin_every.value())
+        self._save_cfg(cfg)
+        self.reload()
+
+    def _set_every(self, value: int):
+        cfg = self._load_cfg()
+        node = cfg.get("memory_autowrite")
+        if not isinstance(node, dict):
+            node = {}
+            cfg["memory_autowrite"] = node
+        node["distill_every"] = max(1, min(50, int(value)))
+        self._save_cfg(cfg)
 
     # ---------------------------------------------------------------- 数据
     def _current_key(self) -> str:
@@ -207,8 +325,21 @@ class MemoryWindow(QWidget):
         self.reload()
 
     def reload(self):
-        sku = self._current_key()
-        self._entries = load_memory(sku) if sku else []
+        key = self._current_key()
+        sku, stem = self._split_key(key)
+        rows: list[dict] = []
+        if key:
+            for index, entry in enumerate(load_memory(key)):
+                rows.append({"kind": "legacy", "index": index,
+                             "other": "", "entry": entry})
+            for kind, other, _path in list_episode_files(sku, stem):
+                for index, entry in enumerate(
+                        load_episodes(sku, stem, kind, other)):
+                    rows.append({"kind": kind, "index": index,
+                                 "other": other, "entry": entry})
+        rows.sort(key=lambda r: str(r["entry"].get("at") or ""))
+        self._rows = rows
+        self._entries = [r["entry"] for r in rows]   # 兼容旧引用
         self._apply_filter()
         self._reload_relations()
 
@@ -221,16 +352,28 @@ class MemoryWindow(QWidget):
             return sku, stem
         return text, ""
 
+    # ---------------------------------------------------------------- 关系
     def _reload_relations(self):
         key = self._current_key()
         self.list_rel.clear()
+        self.cb_rel_target.blockSignals(True)
+        self.cb_rel_target.clear()
         if not key:
+            self.cb_rel_target.blockSignals(False)
             return
         sku, stem = self._split_key(key)
-        data = load_relations(sku, stem)
         if relation_path(sku, stem) is None:
+            self.cb_rel_target.blockSignals(False)
             return
-        for target, value in sorted((data.get("hearts") or {}).items()):
+        data = load_relations(sku, stem)
+        hearts = data.get("hearts") or {}
+        if not hearts:
+            item = QListWidgetItem(
+                "还没有关系记录；点「初始化关系」建立「对主人 2 心」。")
+            item.setForeground(QColor("#7b8798"))
+            self.list_rel.addItem(item)
+        self.cb_rel_target.addItem("主人", "owner")
+        for target, value in sorted(hearts.items()):
             source = source_of(data, target)
             fam = familiarity_of(data, target)
             mutual = ""
@@ -245,30 +388,56 @@ class MemoryWindow(QWidget):
             if source == "user_explicit":
                 item.setForeground(QColor("#2f7d4f"))
             self.list_rel.addItem(item)
+            if target != "owner":
+                label = str(target).split("::", 1)[-1] or str(target)
+                self.cb_rel_target.addItem(label, target)
         known = data.get("known_lore") or []
         if known:
             hint = QListWidgetItem(
                 f"已知对方故事 {len(known)} 条（只代表「知道」，不会自动进 prompt）")
             hint.setForeground(QColor("#7b8798"))
             self.list_rel.addItem(hint)
-        for entry in load_episodes(sku, stem)[-8:]:
-            item = QListWidgetItem(
-                f"[{entry.get('source')}] {entry.get('text')}")
-            if entry.get("unverified"):
-                item.setForeground(QColor("#9aa3ad"))     # inferred 灰显
-            self.list_rel.addItem(item)
+        self.cb_rel_target.setCurrentIndex(0)
+        self.cb_rel_target.blockSignals(False)
+        self.spin_hearts.blockSignals(True)
         self.spin_hearts.setValue(hearts_of(data, "owner"))
+        self.spin_hearts.blockSignals(False)
 
-    def _fix_owner_hearts(self):
+    def _on_target_changed(self):
         key = self._current_key()
+        target = str(self.cb_rel_target.currentData() or "owner")
         if not key:
             return
         sku, stem = self._split_key(key)
         data = load_relations(sku, stem)
-        if not set_hearts(data, "owner", int(self.spin_hearts.value()),
+        self.spin_hearts.blockSignals(True)
+        self.spin_hearts.setValue(hearts_of(data, target))
+        self.spin_hearts.blockSignals(False)
+
+    def _fix_hearts(self):
+        key = self._current_key()
+        if not key:
+            return
+        sku, stem = self._split_key(key)
+        target = str(self.cb_rel_target.currentData() or "owner")
+        data = load_relations(sku, stem)
+        if not set_hearts(data, target, int(self.spin_hearts.value()),
                           "user_explicit"):
+            self.status.setText("没有写入：心数与当前相同。")
             return
         save_relations(data)
+        self.status.setText(f"已校正：对 {target} "
+                            f"{int(self.spin_hearts.value())} 心。")
+        self._reload_relations()
+
+    def _init_relations(self):
+        key = self._current_key()
+        if not key:
+            return
+        sku, stem = self._split_key(key)
+        data = ensure_relations(sku, stem)
+        self.status.setText(
+            f"已初始化：对主人 {hearts_of(data, 'owner')} 心。")
         self._reload_relations()
 
     def _edit_persona(self):
@@ -284,39 +453,63 @@ class MemoryWindow(QWidget):
         if dialog.exec():
             self._reload_relations()
 
+    # ---------------------------------------------------------------- 列表
+    @staticmethod
+    def _badge(row: dict) -> str:
+        kind = row.get("kind")
+        if kind == "legacy":
+            return "[长期]"
+        if kind == "owner":
+            return "[对话]"
+        if kind == "meeting":
+            return "[群聊]"
+        return f"[对 {row.get('other') or '?'}]"
+
     def _apply_filter(self):
         sku = self._current_key()
         keyword = self.ed_search.text().strip().lower() if hasattr(
             self, "ed_search") else ""
         self.list_items.clear()
         shown = 0
-        for index, entry in enumerate(getattr(self, "_entries", [])):
+        for pos, row in enumerate(getattr(self, "_rows", [])):
+            entry = row["entry"]
             text = str(entry.get("text") or "")
             if keyword and keyword not in text.lower():
                 continue
-            item = QListWidgetItem("\n".join([
-                _stamp(entry.get("at")) or "（无时间）",
-                text or "（空）",
-            ]))
-            item.setData(Qt.ItemDataRole.UserRole, index)
+            source = str(entry.get("source") or "")
+            lines = [f"{self._badge(row)}  "
+                     f"{_stamp(entry.get('at')) or '（无时间）'}", text or "（空）"]
+            if source:
+                lines.append(f"  source: {source}")
+            item = QListWidgetItem("\n".join(lines))
+            if entry.get("unverified"):
+                item.setForeground(QColor("#9aa3ad"))     # inferred 灰显
+            item.setData(Qt.ItemDataRole.UserRole, pos)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self.list_items.addItem(item)
             shown += 1
-        total = len(getattr(self, "_entries", []))
+        rows = getattr(self, "_rows", [])
+        total = len(rows)
+        legacy = sum(1 for r in rows if r.get("kind") == "legacy")
+        episodes = total - legacy
+        off = "" if self.chk_memory.isChecked() else \
+            " · 自动记忆关：勾选上方「自动记忆」后每轮写入"
         if not sku:
             self.status.setText("还没有可查看的桌宠。")
         elif total == 0:
             self.status.setText(
-                f"{_display(sku)}：还没有记忆；在对话里说「记住…」才会写入。")
+                f"{_display(sku)}：还没有记忆；说「记住…」，"
+                f"或勾选上方「自动记忆」{off}")
         elif keyword:
             self.status.setText(
-                f"{_display(sku)}：匹配 {shown} / {total} 条；"
-                "勾选删除按原顺序生效。")
+                f"{_display(sku)}：匹配 {shown} / {total} 条"
+                f"（长期 {legacy} · episodes {episodes}）{off}")
         else:
             self.status.setText(
-                f"{_display(sku)}：共 {total} 条，最新的在最后；"
-                "双击可编辑单条。")
+                f"{_display(sku)}：共 {total} 条"
+                f"（长期 {legacy} · episodes {episodes}），"
+                f"最新的在最后；双击可编辑{off}")
 
     def _toggle_all(self):
         if not self.list_items.count():
@@ -337,47 +530,100 @@ class MemoryWindow(QWidget):
                 out.append(int(item.data(Qt.ItemDataRole.UserRole) or 0))
         return sorted(set(out))
 
-    def _edit_selected(self):
-        sku = self._current_key()
-        picked = self._checked()
-        if not sku or len(picked) != 1:
-            self.status.setText("先勾选一条要编辑的记忆。")
-            return
-        index = picked[0]
-        entries = getattr(self, "_entries", [])
-        if not 0 <= index < len(entries):
+    def _edit_item(self, item):
+        item.setCheckState(Qt.CheckState.Checked)
+        self._edit_selected()
+
+    def _add(self):
+        key = self._current_key()
+        if not key:
             return
         text, ok = QInputDialog.getMultiLineText(
-            self, "编辑记忆", "内容", str(entries[index].get("text") or ""))
-        if not ok:
+            self, "新增记忆", "要记住的内容", "")
+        text = str(text or "").strip()
+        if not ok or not text:
             return
-        if not update_entry(sku, index, text):
-            self.status.setText("没有写入：内容为空、重复或与其它条相同。")
+        if append_memory(key, text) is None:
+            self.status.setText("没有写入：内容为空或与已有记忆重复。")
             return
         self.reload()
 
-    def _delete_selected(self):
-        sku = self._current_key()
+    def _edit_selected(self):
+        key = self._current_key()
         picked = self._checked()
-        if not sku or not picked:
+        if not key or len(picked) != 1:
+            self.status.setText("先勾选一条要编辑的记忆。")
+            return
+        rows = getattr(self, "_rows", [])
+        if not 0 <= picked[0] < len(rows):
+            return
+        row = rows[picked[0]]
+        entry = row["entry"]
+        text, ok = QInputDialog.getMultiLineText(
+            self, "编辑记忆", "内容", str(entry.get("text") or ""))
+        if not ok:
+            return
+        text = str(text or "").strip()
+        if row["kind"] == "legacy":
+            if not update_entry(key, row["index"], text):
+                self.status.setText("没有写入：内容为空、重复或与其它条相同。")
+                return
+        else:
+            sku, stem = self._split_key(key)
+            kind, other = row["kind"], row["other"]
+            entries = load_episodes(sku, stem, kind, other)
+            if not text or not 0 <= row["index"] < len(entries):
+                self.status.setText("没有写入：内容为空或条目已不存在。")
+                return
+            entries[row["index"]]["text"] = text[:200]
+            if not save_episodes(sku, stem, kind, other, entries):
+                self.status.setText("没有写入：episodes 文件保存失败。")
+                return
+        self.reload()
+
+    def _delete_selected(self):
+        key = self._current_key()
+        picked = self._checked()
+        if not key or not picked:
             self.status.setText("先勾选要删除的记忆。")
             return
         if QMessageBox.question(
                 self, "删除选中记忆",
-                f"确定删除「{_display(sku)}」里选中的 {len(picked)} 条？") \
+                f"确定删除「{_display(key)}」里选中的 {len(picked)} 条？") \
                 != QMessageBox.StandardButton.Yes:
             return
-        delete_entries(sku, picked)
+        rows = getattr(self, "_rows", [])
+        chosen = [rows[pos] for pos in picked if 0 <= pos < len(rows)]
+        legacy = [r["index"] for r in chosen if r["kind"] == "legacy"]
+        if legacy:
+            delete_entries(key, legacy)
+        sku, stem = self._split_key(key)
+        groups: dict[tuple[str, str], list[int]] = {}
+        for row in chosen:
+            if row["kind"] == "legacy":
+                continue
+            groups.setdefault((row["kind"], row["other"]), []).append(
+                row["index"])
+        for (kind, other), indices in groups.items():
+            entries = load_episodes(sku, stem, kind, other)
+            for index in sorted(set(indices), reverse=True):
+                if 0 <= index < len(entries):
+                    del entries[index]
+            save_episodes(sku, stem, kind, other, entries)
         self.reload()
 
     def _clear(self):
-        sku = self._current_key()
-        if not sku:
+        key = self._current_key()
+        if not key:
             return
         if QMessageBox.question(
                 self, "清空长期记忆",
-                f"确定删除「{_display(sku)}」的全部本地记忆？") \
+                f"确定删除「{_display(key)}」的全部本地记忆"
+                "（含长期与 episodes）？") \
                 != QMessageBox.StandardButton.Yes:
             return
-        clear_memory(sku)
+        sku, stem = self._split_key(key)
+        clear_memory(key)
+        removed = clear_episodes(sku, stem)
+        self.status.setText(f"已清空：长期记忆 + {removed} 个 episodes 文件。")
         self.reload()

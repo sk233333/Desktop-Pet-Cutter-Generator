@@ -196,6 +196,12 @@ def clear_memory(sku, root=None) -> bool:
     return True
 
 
+def _is_episode_file(name: str) -> bool:
+    """episodes 文件（``<scope>__owner|__meeting|__pet__x``）不是桌宠键。"""
+    return (name.endswith(("__owner", "__meeting"))
+            or "__pet__" in name)
+
+
 def list_skus(root=None) -> list[str]:
     """有记忆文件的桌宠键（按文件名，排序后返回）。"""
     d = Path(root) if root else default_root()
@@ -203,7 +209,8 @@ def list_skus(root=None) -> list[str]:
         names = [p.stem for p in d.iterdir() if p.suffix == ".json"]
     except OSError:
         return []
-    return sorted(n for n in names if valid_sku(n))
+    return sorted(n for n in names
+                  if valid_sku(n) and not _is_episode_file(n))
 
 
 def memory_lines(entries, limit: int = 8) -> list[str]:

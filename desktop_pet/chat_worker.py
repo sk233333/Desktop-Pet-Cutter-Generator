@@ -21,6 +21,7 @@ try:
                                 parse_json_reply, retry_attempts)
     from .chat_history_store import append_turn, pet_key
     from .chat_provider import SEARCH_TOOL, complete_once, stream_chat
+    from .memory_store import append_memory
     from .persona_card import guard_reply, persona_block
     from .persona_context import context_blocks
     from .relation_store import (apply_familiarity, ensure_relations,
@@ -35,6 +36,7 @@ except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
                                parse_json_reply, retry_attempts)
     from chat_history_store import append_turn, pet_key
     from chat_provider import SEARCH_TOOL, complete_once, stream_chat
+    from memory_store import append_memory
     from persona_card import guard_reply, persona_block
     from persona_context import context_blocks
     from relation_store import (apply_familiarity, ensure_relations,
@@ -264,6 +266,14 @@ class ChatWorker(QThread):
         """v0.5.0 写回与关系事件；任一开关关时零副作用。"""
         user = self._last_user()
         text = str(reply.get("text") or "")
+        remember = str(reply.get("remember") or "").strip()
+        if remember:
+            # 「记住…」是显式语义：无论三个 v0.5.0 开关是否开启都要落盘，
+            # 否则记忆窗口里永远看不到这条。重复 / 空内容由存储层静默丢弃。
+            try:
+                append_memory(pet_key(self.sku, self.stem), remember)
+            except Exception:          # noqa: BLE001 —— 记忆失败不影响气泡
+                pass
         try:
             if relation_enabled(self.cfg):
                 data = ensure_relations(self.sku, self.stem)

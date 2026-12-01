@@ -370,6 +370,46 @@ def save_episodes(sku, stem="", kind="owner", other="", entries=None,
     return True
 
 
+def list_episode_files(sku, stem="", root=None) -> list[tuple[str, str, Path]]:
+    """列出某形象的全部 episodes 文件：``(kind, other, path)``。
+
+    只读目录名，不加载内容；用于记忆治理窗口汇总 owner / pet / meeting
+    三类文件。scope 不合法时返回空列表。
+    """
+    if not valid_sku(sku) or not valid_stem(stem):
+        return []
+    scope = scope_key(sku, stem)
+    base = Path(root).expanduser() if root is not None else default_root()
+    try:
+        paths = sorted(base.glob(f"{scope}__*.json"))
+    except OSError:
+        return []
+    out: list[tuple[str, str, Path]] = []
+    for path in paths:
+        name = path.name[:-5]
+        if name == f"{scope}__owner":
+            out.append(("owner", "", path))
+        elif name == f"{scope}__meeting":
+            out.append(("meeting", "", path))
+        elif name.startswith(f"{scope}__pet__"):
+            other = name[len(scope) + len("__pet__"):]
+            if other:
+                out.append(("pet", other[:80], path))
+    return out
+
+
+def clear_episodes(sku, stem="", root=None) -> int:
+    """删除某形象的全部 episodes 文件；返回删除个数，失败静默跳过。"""
+    removed = 0
+    for _kind, _other, path in list_episode_files(sku, stem, root):
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def merge_entries(entries, items) -> list[dict]:
     """写入前去重 / supersede：旧版本保留，只把 ``active`` 置 False。"""
     kept = [dict(e) for e in entries or [] if isinstance(e, dict)]

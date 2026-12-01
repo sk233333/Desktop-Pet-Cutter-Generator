@@ -321,6 +321,32 @@ def test_recall_for_prompt_off_by_default(tmp_path):
     assert mw.recall_for_prompt({}, "a", "x", "猫", root=tmp_path) == []
 
 
+def test_list_and_clear_episode_files(tmp_path):
+    mw.save_episodes("demo", "idle", "owner", "",
+                     [{"text": "主人怕黑"}], tmp_path)
+    mw.save_episodes("demo", "idle", "meeting", "",
+                     [{"text": "群聊里提过团子"}], tmp_path)
+    mw.save_episodes("demo", "idle", "pet", "other__a",
+                     [{"text": "对另一只的看法"}], tmp_path)
+    mw.save_episodes("demo", "idle2", "owner", "",
+                     [{"text": "另一形象的记忆"}], tmp_path)
+    found = mw.list_episode_files("demo", "idle", tmp_path)
+    assert [(kind, other) for kind, other, _p in found] == [
+        ("meeting", ""), ("owner", ""), ("pet", "other__a")]
+    assert sorted(p.name for _k, _o, p in found) == [
+        "demo__idle__meeting.json", "demo__idle__owner.json",
+        "demo__idle__pet__other__a.json"]
+    # 非法 scope 不枚举、不删除
+    assert mw.list_episode_files("../x", "idle", tmp_path) == []
+    assert mw.clear_episodes("../x", "idle", tmp_path) == 0
+    assert mw.clear_episodes("demo", "idle", tmp_path) == 3
+    assert mw.list_episode_files("demo", "idle", tmp_path) == []
+    # 只清当前形象，另一形象原样保留
+    assert [e["text"] for e in
+            mw.load_episodes("demo", "idle2", root=tmp_path)] == \
+        ["另一形象的记忆"]
+
+
 # ---------- P4 互揭短 ----------
 
 def test_mutual_exposure_uses_only_unlocked_sayable(tmp_path):

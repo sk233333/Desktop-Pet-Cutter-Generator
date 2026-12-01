@@ -1461,6 +1461,12 @@ class AIPanelDialog(QDialog):
              "配置期扇出出报告；不进运行时。"),
             ("云办公", ("cloud", "enabled"),
              "仍需 consent + https + key_env 四项才就绪。"),
+            ("人设两层", ("persona_v5", "enabled"),
+             "性格形式层 + 故事层按需注入；默认关，全关时与 v0.4.0 一致。"),
+            ("自动记忆", ("memory_autowrite", "enabled"),
+             "每轮把对话原文写入 .raw（0 次调用），每 N 轮蒸馏成 episodes。"),
+            ("关系", ("relation", "enabled"),
+             "开启双向 0–5 心关系、口吻与冲突判定；默认关。"),
         ]
         for index, (label, path, tip) in enumerate(items):
             cb = QCheckBox(label)

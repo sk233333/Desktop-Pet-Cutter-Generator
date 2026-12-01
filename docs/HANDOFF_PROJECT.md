@@ -155,7 +155,7 @@ SKU 级覆盖：`skus.<sku>.name / persona / style / emotion_allow / action_allo
    push 前必须单独复核这条安全边界，**不能当成 v0.2.2 五工具授权的延展**。
 8. **动作执行**：永远 argv 列表 + 白名单 id，不拼 shell。
 9. **渲染约定**：固定世界（缩放只改镜头）；`build_gaze_geos` / `gaze_frame` 只可渐进接管；`opaque()` cover 只铺真眼并集；`idle_ms` 不短于 2.5s。
-10. **记忆治理边界**：`memory_ui.py` 只经 `memory_store.py` 查看 / 编辑 / 删除 / 清空同一份 0600 文件；写入仍只由「记住…」或治理窗口的显式操作触发，不新增状态源、不碰 manifest / arbiter。入口：桌宠空间卡片「AI → 记忆…」与桌宠右键「长期记忆…」。
+10. **记忆治理边界**：`memory_ui.py` 同时查看 / 编辑 / 删除 `memory_store` 的「记住…」条目与 `memory_writer` 的 episodes，仍只动 `~/.config/desktop_pet/` 下 0600 文件；写入由「记住…」（`ChatWorker` 统一落盘）、自动记忆开关或治理窗口的显式操作触发，不新增状态源、不碰 manifest / arbiter。入口：桌宠空间卡片「AI → 记忆…」与桌宠右键「长期记忆…」。
 11. **文档阅读边界**：`doc_reader.py` 只读用户手动点选的单个本地文件（`.txt/.md/.json/.csv/.py/.docx` 等，不含 PDF / 旧 `.doc`），不联网、不写盘、不缓存，正文截断到 6000 字；会议窗口只把文本拼进当次问题，不写会议历史、不改状态源。正文会随提问发送给已配置的模型接口。
 12. **会议联网边界**：会议窗口的「联网」只对 `chat_provider.SEARCH_HOSTS`（目前仅腾讯 TokenHub）写 `web_search_options.enable`，其余接口跳过、不硬塞字段；TokenHub 还需控制台开通插件才会真搜。开关默认关，且不改全局 `chat.search`。提示词始终带「实时信息无来源就说不知道」，防止拿气候常识冒充预报。
 
