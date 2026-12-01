@@ -42,6 +42,10 @@ DEFAULT_DISTILL_EVERY = 5
 MIN_DISTILL_EVERY = 1
 MAX_DISTILL_EVERY = 50
 MAX_DISTILL_ITEMS = 4
+ACTS = ("conflict", "jeer", "support", "interrupt", "neutral")
+MAX_TOPIC = 80
+MAX_SLOTS = 5000
+MEETING_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SCOPE_RE = re.compile(r"^[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$")
 _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
@@ -312,7 +316,8 @@ def _clean_entry(raw) -> dict | None:
     entry["source"] = source if source in SOURCES else "observed"
     entry["active"] = raw.get("active") is not False
     for key, limit in (("key", 40), ("supersedes", MAX_TEXT),
-                       ("superseded_by", MAX_TEXT)):
+                       ("superseded_by", MAX_TEXT), ("topic", 60),
+                       ("meeting", 64)):
         value = raw.get(key)
         if isinstance(value, str) and value.strip():
             entry[key] = value.strip()[:limit]
@@ -590,4 +595,213 @@ def recall_for_prompt(cfg, sku, stem="", query="", kind="owner",
     picked = recall(entries, query, limit, now, relation)
     return [str(item.get("text") or "") for item in picked
             if item.get("text")]
+
+
+# ---------------------------------------------------------------- v0.5.1
+def hot_path(meeting_id, root=None) -> Path | None:
+    value = str(meeting_id or "")
+    if not value or len(value) > 64 or not MEETING_RE.fullmatch(value):
+        return None
+    return (Path(root) if root else default_root()) / ".hot" / f"{value}.jsonl"
+
+
+def _hot_cursor_path(meeting_id, root=None) -> Path | None:
+    p = hot_path(meeting_id, root)
+    return p.with_suffix(".cursor") if p else None
+
+
+def count_slots(meeting_id, root=None) -> int:
+    p = hot_path(meeting_id, root)
+    return len(_read_jsonl(p)) if p else 0
+
+
+def append_turn(meeting_id, t, speaker, target="", act="neutral",
+                stance="", topic="", raw="", root=None) -> int:
+    """每轮 0 调用的结构化槽位；返回该会议累计条数（失败 -1）。"""
+    p = hot_path(meeting_id, root)
+    if p is None:
+        return -1
+    try:
+        turn = max(0, int(t))
+    except (TypeError, ValueError):
+        return -1
+    speaker = str(speaker or "")
+    if not valid_sku(speaker):
+        return -1
+    payload = {"t": turn, "meeting": str(meeting_id),
+               "speaker": speaker, "target": str(target or "")[:40],
+               "act": act if act in ACTS else "neutral",
+               "stance": str(stance or "")[:20],
+               "topic": redact(topic, MAX_TOPIC),
+               "raw": str(raw or "")[:20]}
+    if not _append_jsonl(p, payload):
+        return -1
+    return count_slots(meeting_id, root)
+
+
+def load_slots(meeting_id, root=None) -> list[dict]:
+    p = hot_path(meeting_id, root)
+    if p is None:
+        return []
+    slots = []
+    for item in _read_jsonl(p)[-MAX_SLOTS:]:
+        speaker = str(item.get("speaker") or "")
+        if not valid_sku(speaker):
+            continue
+        slots.append({"t": max(0, int(item.get("t") or 0)),
+                      "meeting": str(meeting_id),
+                      "speaker": speaker,
+                      "target": str(item.get("target") or "")[:40],
+                      "act": item.get("act") if item.get("act") in ACTS
+                      else "neutral",
+                      "stance": str(item.get("stance") or "")[:20],
+                      "topic": str(item.get("topic") or "")[:MAX_TOPIC],
+                      "raw": str(item.get("raw") or "")[:20]})
+    return slots
+
+
+def _read_cursor(meeting_id, root=None) -> int:
+    p = _hot_cursor_path(meeting_id, root)
+    if p is None:
+        return 0
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    try:
+        return max(0, int(data.get("cursor") if isinstance(data, dict) else 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _write_cursor(meeting_id, cursor: int, root=None) -> bool:
+    p = _hot_cursor_path(meeting_id, root)
+    if p is None:
+        return False
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"cursor": int(cursor)}), encoding="utf-8")
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        _warn(f"cursor:{p}", f"蒸馏游标写盘失败：{exc}")
+        return False
+    return True
+
+
+def views_prompt(slots, allowed) -> str:
+    names = ", ".join(sorted(allowed))
+    lines = [
+        "你是记忆整理器。把下面一场讨论的逐轮槽位，按桌宠各写一句 gist。",
+        "硬规则：每行标明谁说的；只有本人的行带名字；提案在被接受前不算决定；"
+        "Never invented。",
+        "只输出一个 JSON 对象，键只能是下面这些桌宠名，值是 "
+        '{"topic": "话题", "gist": "一句话事实"}；没有可记的就输出 {}。',
+        "不要写好感度 / 心数 / 关系格子；gist 最多 80 字。",
+        f"桌宠：{names}",
+        "槽位：",
+    ]
+    for slot in slots or []:
+        lines.append(
+            f"#{slot.get('t')} {slot.get('speaker')}->"
+            f"{slot.get('target') or 'owner'} act:{slot.get('act')} "
+            f"stance:{slot.get('stance') or '-'} "
+            f"topic:{slot.get('topic') or '-'} raw:{slot.get('raw') or '-'}")
+    return "\n".join(lines)
+
+
+def parse_views(raw, allowed) -> dict[str, dict]:
+    """严格解析多视角蒸馏：JSON 对象，键必须在 allowed 内。"""
+    text = str(raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S)
+    try:
+        obj = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("蒸馏结果不是 JSON") from exc
+    if not isinstance(obj, dict):
+        raise ValueError("蒸馏结果不是对象")
+    names = {str(x) for x in (allowed or ())}
+    views: dict[str, dict] = {}
+    for key, value in obj.items():
+        if str(key) not in names or not isinstance(value, dict):
+            continue
+        gist = redact(value.get("gist"), MAX_TEXT)
+        if not gist:
+            continue
+        views[str(key)] = {"topic": redact(value.get("topic"), 60),
+                           "gist": gist}
+    return views
+
+
+def _agent_pairs(agents):
+    pairs: list[tuple[str, str]] = []
+    for item in agents or ():
+        if isinstance(item, dict):
+            sku, stem = str(item.get("sku") or ""), str(item.get("stem") or "")
+        else:
+            try:
+                sku, stem = str(item[0] or ""), str(item[1] or "")
+            except (TypeError, IndexError):
+                continue
+        if valid_sku(sku) and valid_stem(stem) and (sku, stem) not in pairs:
+            pairs.append((sku, stem))
+    return pairs
+
+
+def distill_meeting(meeting_id, agents, provider, need: int = DEFAULT_DISTILL_EVERY,
+                    force: bool = False, root=None, now=None) -> dict[str, int]:
+    """累计 N 条新槽位后一次调用；按 sku 各写一份 gist。失败不改游标。"""
+    pairs = _agent_pairs(agents)
+    if not pairs or provider is None:
+        return {}
+    slots = load_slots(meeting_id, root)
+    cursor = _read_cursor(meeting_id, root)
+    pending = slots[cursor:]
+    try:
+        cap = max(MIN_DISTILL_EVERY, int(need))
+    except (TypeError, ValueError):
+        cap = DEFAULT_DISTILL_EVERY
+    if not pending or (len(pending) < cap and not force):
+        return {}
+    allowed = dict(pairs)
+    try:
+        text = provider(views_prompt(pending, allowed))
+        views = parse_views(text, allowed)
+    except Exception:              # noqa: BLE001 —— 抽取失败不中断对话
+        return {}
+    written: dict[str, int] = {}
+    for sku, view in views.items():
+        entry = {"text": view["gist"], "topic": view.get("topic") or "",
+                 "key": f"meeting:{meeting_id}"[:40],
+                 "meeting": str(meeting_id),
+                 "source": "observed", "importance": 3}
+        entries = load_episodes(sku, allowed[sku], "meeting", "", root)
+        save_episodes(sku, allowed[sku], "meeting", "",
+                      merge_entries(entries, [entry]), root)
+        written[sku] = 1
+    if written:
+        _write_cursor(meeting_id, len(slots), root)
+    return written
+
+
+def recall_block(cfg, sku, stem="", query="", tier="fuzzy",
+                 root=None) -> str:
+    """一行 ``[recall]`` 纯值 + 一句 gist；开关关时返回空串。"""
+    if not auto_write_enabled(cfg):
+        return ""
+    entries = (load_episodes(sku, stem, "owner", "", root)
+               + load_episodes(sku, stem, "meeting", "", root))
+    picked = recall(entries, query, 1)
+    if not picked:
+        return ""
+    gist = str(picked[0].get("text") or "")[:MAX_TEXT]
+    stamp = str(picked[0].get("at") or "")
+    scope = stamp[:7] if len(stamp) >= 7 else "unknown"
+    strength = similarity(query, gist)
+    line = (f"[recall] tier: {str(tier)[:8]} | strength: {strength:.2f} | "
+            f"scope: {scope} | raw: available")
+    return f"{line}\n{gist}"
 

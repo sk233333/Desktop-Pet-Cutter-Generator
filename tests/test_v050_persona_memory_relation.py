@@ -398,6 +398,65 @@ def test_list_and_clear_episode_files(tmp_path):
         ["另一形象的记忆"]
 
 
+def test_hot_slots_multiview_and_recall(tmp_path):
+    mid = "m-1"
+    assert mw.append_turn(mid, 1, "a", "b", "support", "agree",
+                          "雨", "#1", tmp_path) == 1
+    assert mw.append_turn(mid, 2, "b", "a", "conflict", "disagree",
+                          "雨", "#2", tmp_path) == 2
+    slots = mw.load_slots(mid, tmp_path)
+    assert slots[0]["speaker"] == "a" and slots[1]["act"] == "conflict"
+    assert mw.append_turn("../x", 1, "a", root=tmp_path) == -1
+    assert mw.append_turn(mid, 3, "坏 名字", root=tmp_path) == -1
+
+    calls = []
+
+    def provider(prompt):
+        calls.append(prompt)
+        return json.dumps({"a": {"topic": "雨", "gist": "A 认为会下雨"},
+                           "b": {"topic": "雨", "gist": "B 认为不会"},
+                           "x": {"gist": "外部不应写入"}})
+
+    agents = [("a", "x"), ("b", "y")]
+    assert mw.distill_meeting(mid, agents, provider, need=2,
+                              root=tmp_path) == {"a": 1, "b": 1}
+    assert len(calls) == 1
+    a = mw.load_episodes("a", "x", "meeting", "", tmp_path)
+    b = mw.load_episodes("b", "y", "meeting", "", tmp_path)
+    assert a[0]["text"] == "A 认为会下雨" and a[0]["topic"] == "雨"
+    assert b[0]["text"] == "B 认为不会"
+    # 游标：同一批不重复蒸馏
+    assert mw.distill_meeting(mid, agents, provider, need=2, root=tmp_path) == {}
+    assert len(calls) == 1
+    with pytest.raises(ValueError):
+        mw.parse_views("不是 JSON", {"a"})
+    # A 的 gist 不进 B 的请求
+    cfg = {"memory_autowrite": {"enabled": True}}
+    line = mw.recall_block(cfg, "b", "y", "下雨", root=tmp_path)
+    assert line.splitlines()[0].startswith("[recall]")
+    assert "B 认为不会" in line and "A 认为会下雨" not in line
+    assert "请演得" not in line
+    assert mw.recall_block({}, "b", "y", "下雨", root=tmp_path) == ""
+
+
+def test_distill_failure_keeps_cursor(tmp_path):
+    mid = "m-2"
+    for i in range(1, 6):
+        mw.append_turn(mid, i, "a", "b", "neutral", "", "话题", f"#{i}",
+                       tmp_path)
+
+    def boom(_prompt):
+        raise RuntimeError("offline")
+
+    assert mw.distill_meeting(mid, [("a", "x")], boom, need=5,
+                              root=tmp_path) == {}
+    good = lambda _p: json.dumps({"a": {"gist": "补写成功"}})
+    assert mw.distill_meeting(mid, [("a", "x")], good, need=5,
+                              root=tmp_path) == {"a": 1}
+    assert mw.load_episodes("a", "x", "meeting", "", tmp_path)[0]["text"] == \
+        "补写成功"
+
+
 # ---------- P4 互揭短 ----------
 
 def test_mutual_exposure_uses_only_unlocked_sayable(tmp_path):

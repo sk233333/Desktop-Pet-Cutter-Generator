@@ -438,6 +438,8 @@ class EntertainmentWorker(QThread):
         self._index = 0
         self._last_agent: dict | None = None
         self._session_id = f"ent-{id(self)}-{self.start_round}"
+        self._slot_count = 0
+        self._topic = memory_writer.redact(question, 80)
 
     def _agent_id(self, agent: dict | None) -> tuple[str, str]:
         if not isinstance(agent, dict):
@@ -493,20 +495,41 @@ class EntertainmentWorker(QThread):
             stem=str(agent.get("stem") or ""))
         return str((result or {}).get("content") or "")
 
+    def _act_of(self, text: str) -> str:
+        stance = _stance(text)
+        if stance == "disagree" or conflict_signal(text):
+            return "jeer" if any(w in text for w in
+                                 ("呵呵", "就这", "嘲讽", "笑死")) else "conflict"
+        if stance == "agree":
+            return "support"
+        return "neutral"
+
     def _memory_turn(self, agent: dict, previous: dict | None,
                      user: str, text: str) -> None:
+        """v0.5.1：每轮 0 调用写热层槽位；累计 N 条才蒸馏一次。"""
         cfg = agent["cfg"]
         if not memory_writer.auto_write_enabled(cfg):
             return
+        sku, stem = self._agent_id(agent)
+        if not sku:
+            return
+        self._slot_count += 1
         target = self._agent_id(previous)
-        peer = target_key(*target) if target[0] else "owner"
+        total = memory_writer.append_turn(
+            self._session_id, self._slot_count, sku,
+            target=target[0], act=self._act_of(text), stance=_stance(text),
+            topic=self._topic, raw=f"#{self._slot_count}")
+        if total <= 0:
+            return
+        every = memory_writer.distill_every(cfg)
+        if total % every:
+            return
         try:
-            memory_writer.on_turn(
-                cfg, str(agent.get("sku") or ""),
-                str(agent.get("stem") or ""), user, text, peer=peer,
-                kind="meeting", provider=lambda prompt: self._distill(
-                    agent, prompt))
-        except Exception:              # noqa: BLE001 —— 记忆失败不影响发言
+            memory_writer.distill_meeting(
+                self._session_id,
+                [self._agent_id(a) for a in self.agents],
+                lambda prompt: self._distill(agent, prompt), need=every)
+        except Exception:              # noqa: BLE001 —— 蒸馏失败不影响散会
             pass
 
     def _ensure_pool(self) -> None:
