@@ -21,11 +21,15 @@ import time
 from pathlib import Path
 
 SPEC = "desktop_pet_relations"
-SPEC_VERSION = "1.0"
+SPEC_VERSION = "1.1"
 OWNER = "owner"
 MAX_HEARTS = 5
 MIN_HEARTS = 0
 INITIAL_HEARTS = 2
+INITIAL_AFFINITY = 50
+MAX_AFFINITY = 99
+MIN_AFFINITY = 0
+MAX_EVENT_DELTA = 50
 MAX_TARGETS = 32
 MAX_KNOWN = 64
 SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -99,10 +103,12 @@ def _default(sku, stem="") -> dict:
         "sku": str(sku),
         "stem": str(stem or ""),
         "hearts": {},
+        "affinity": {},
         "familiarity": {},
         "known_lore": [],
         "cooldown": {},
         "sources": {},
+        "last_event_at": {},
         "updated_at": "",
         "source": "code",
     }
@@ -131,6 +137,16 @@ def _normalize(raw, sku, stem="") -> dict:
             if isinstance(value, bool) or not isinstance(value, int):
                 continue
             data["familiarity"][str(key)[:80]] = max(0, min(9999, value))
+    affinity = raw.get("affinity")
+    if isinstance(affinity, dict):
+        for key, value in list(affinity.items())[:MAX_TARGETS]:
+            if isinstance(value, bool) or not isinstance(value, int):
+                continue
+            data["affinity"][str(key)[:80]] = max(MIN_AFFINITY,
+                                                  min(MAX_AFFINITY, value))
+    # 旧 v1.0 文件没有 affinity：已存在的心数键按初始 50 补齐（不丢旧值）
+    for key in data["hearts"]:
+        data["affinity"].setdefault(key, INITIAL_AFFINITY)
     known = raw.get("known_lore")
     if isinstance(known, list):
         data["known_lore"] = [str(x)[:64] for x in known[:MAX_KNOWN]
@@ -140,9 +156,16 @@ def _normalize(raw, sku, stem="") -> dict:
         for key, value in list(cooldown.items())[:MAX_TARGETS]:
             if isinstance(value, dict):
                 data["cooldown"][str(key)[:80]] = {
-                    k: value[k] for k in ("conflict", "revive", "streak")
+                    k: value[k] for k in ("conflict", "revive", "streak",
+                                          "affinity_conflict",
+                                          "affinity_support")
                     if isinstance(value.get(k), (str, int)) and not isinstance(
                         value.get(k), bool)}
+    last_event = raw.get("last_event_at")
+    if isinstance(last_event, dict):
+        for key, value in list(last_event.items())[:MAX_TARGETS]:
+            if isinstance(value, str) and value:
+                data["last_event_at"][str(key)[:80]] = value[:40]
     sources = raw.get("sources")
     if isinstance(sources, dict):
         for key, value in list(sources.items())[:MAX_TARGETS]:
@@ -206,6 +229,14 @@ def hearts_of(data, target=OWNER) -> int:
     return INITIAL_HEARTS if number is None else number
 
 
+def affinity_of(data, target=OWNER) -> int:
+    """进度条 0..99；缺键 / 非整数按初始 50。"""
+    value = (data.get("affinity") or {}).get(str(target))
+    if isinstance(value, bool) or not isinstance(value, int):
+        return INITIAL_AFFINITY
+    return max(MIN_AFFINITY, min(MAX_AFFINITY, value))
+
+
 def familiarity_of(data, target=OWNER) -> int:
     value = (data.get("familiarity") or {}).get(str(target))
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
@@ -250,6 +281,9 @@ def ensure_relations(sku, stem="", peers=(), root=None) -> dict:
         data["hearts"][OWNER] = INITIAL_HEARTS
         data["sources"][OWNER] = "code"
         changed = True
+    if OWNER not in data["affinity"]:
+        data["affinity"][OWNER] = INITIAL_AFFINITY
+        changed = True
     if OWNER not in data["familiarity"]:
         data["familiarity"][OWNER] = 0
         changed = True
@@ -259,14 +293,23 @@ def ensure_relations(sku, stem="", peers=(), root=None) -> dict:
             data["hearts"][key] = INITIAL_HEARTS
             data["sources"][key] = "code"
             changed = True
+        if key and key not in data["affinity"]:
+            data["affinity"][key] = INITIAL_AFFINITY
+            changed = True
     if changed:
         save_relations(data, root)
     for peer_sku, peer_stem in peers or ():
         key = target_key(sku, stem)
         other = load_relations(peer_sku, peer_stem, root)
+        wrote = False
         if key and key not in other["hearts"]:
             other["hearts"][key] = INITIAL_HEARTS
             other["sources"][key] = "code"
+            wrote = True
+        if key and key not in other["affinity"]:
+            other["affinity"][key] = INITIAL_AFFINITY
+            wrote = True
+        if wrote:
             save_relations(other, root)
     return data
 
@@ -291,6 +334,58 @@ def _cooldown(data, target) -> dict:
     if not isinstance(table.get(key), dict):
         table[key] = {}
     return table[key]
+
+
+def claim_signal(data, target, kind, session_id) -> bool:
+    """每对每场每类信号最多 1 次；占用成功返回 True（防刷）。"""
+    if not isinstance(data, dict) or not target:
+        return False
+    key = str(target)
+    name = f"affinity_{kind}"
+    cool = _cooldown(data, key)
+    token = str(session_id or "")
+    if token and str(cool.get(name) or "") == token:
+        return False
+    cool[name] = token or "1"
+    return True
+
+
+def apply_affinity_delta(data, target, delta, kind="", root=None) -> bool:
+    """事件推进度条：±50 封顶；跨 100 升心 / 低于 0 降心；触底不溢出。
+
+    默认只改 ``target`` 这一格（单向非对称）；``kind`` 只用于调用侧冷却。
+    """
+    if not isinstance(data, dict) or not target:
+        return False
+    try:
+        step = int(delta)
+    except (TypeError, ValueError):
+        return False
+    step = max(-MAX_EVENT_DELTA, min(MAX_EVENT_DELTA, step))
+    if step == 0:
+        return False
+    key = str(target)
+    hearts = hearts_of(data, key)
+    value = affinity_of(data, key) + step
+    if value >= 100:
+        if hearts < MAX_HEARTS:
+            hearts += 1
+            value -= 100
+        else:
+            value = MAX_AFFINITY
+    elif value < 0:
+        if hearts > MIN_HEARTS:
+            hearts -= 1
+            value += 100
+        else:
+            value = MIN_AFFINITY
+    value = max(MIN_AFFINITY, min(MAX_AFFINITY, value))
+    data.setdefault("hearts", {})[key] = hearts
+    data.setdefault("affinity", {})[key] = value
+    data.setdefault("sources", {})[key] = "code"
+    data.setdefault("last_event_at", {})[key] = time.strftime(
+        "%Y-%m-%dT%H:%M:%S")
+    return True
 
 
 def apply_conflict(data, target, session_id, root=None) -> bool:
@@ -359,28 +454,6 @@ def apply_revive(data, target, session_id, root=None) -> bool:
     data.setdefault("hearts", {})[key] = current + 1
     data.setdefault("sources", {})[key] = "code"
     cool["revive"] = str(session_id or "")
-    return True
-
-
-def apply_decay(data, target, now=None, idle_seconds: int = 7 * 86400,
-                root=None) -> bool:
-    """长时间无互动轻微回落；下限 1，0 只能由冲突打出来。"""
-    if not isinstance(data, dict) or not target:
-        return False
-    key = str(target)
-    current = hearts_of(data, key)
-    if current <= 1:
-        return False
-    stamp = str(data.get("updated_at") or "")
-    try:
-        last = time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S"))
-    except (TypeError, ValueError, OverflowError):
-        return False
-    moment = time.time() if now is None else float(now)
-    if moment - last < max(0, int(idle_seconds)):
-        return False
-    data.setdefault("hearts", {})[key] = current - 1
-    data.setdefault("sources", {})[key] = "code"
     return True
 
 

@@ -33,14 +33,14 @@ try:
     from .meeting import role_config
     from .meeting_history_store import (build_session, load_sessions,
                                         save_session)
-    from .multi_agent_runtime import discuss, now_line
+    from .multi_agent_runtime import _stance, discuss, now_line
     from .persona_card import guard_reply, load_persona
     from .persona_context import (context_blocks, mutual_exposure_block)
     from . import memory_writer
-    from .relation_store import (apply_conflict, apply_familiarity,
-                                 conflict_signal, ensure_relations,
-                                 hearts_of, load_relations, note_calm,
-                                 relation_enabled, save_relations,
+    from .relation_store import (apply_affinity_delta, apply_familiarity,
+                                 claim_signal, conflict_signal,
+                                 ensure_relations, hearts_of, load_relations,
+                                 note_calm, relation_enabled, save_relations,
                                  set_hearts, target_key, unlock_lore)
     from .persona_lore import load_lore
     from .playback_gate import (PlaybackGate, clear_active, set_active)
@@ -56,14 +56,14 @@ except ImportError:  # 平铺 sys.path
     from meeting import role_config
     from meeting_history_store import (build_session, load_sessions,
                                        save_session)
-    from multi_agent_runtime import discuss, now_line
+    from multi_agent_runtime import _stance, discuss, now_line
     from persona_card import guard_reply, load_persona
     from persona_context import context_blocks, mutual_exposure_block
     import memory_writer
-    from relation_store import (apply_conflict, apply_familiarity,
-                                conflict_signal, ensure_relations,
-                                hearts_of, load_relations, note_calm,
-                                relation_enabled, save_relations,
+    from relation_store import (apply_affinity_delta, apply_familiarity,
+                                claim_signal, conflict_signal,
+                                ensure_relations, hearts_of, load_relations,
+                                note_calm, relation_enabled, save_relations,
                                 set_hearts, target_key, unlock_lore)
     from persona_lore import load_lore
     from playback_gate import PlaybackGate, clear_active, set_active
@@ -446,7 +446,7 @@ class EntertainmentWorker(QThread):
 
     def _relation_turn(self, agent: dict, previous: dict | None,
                        text: str) -> None:
-        """每轮结束的纯代码关系事件；不调用模型打分。"""
+        """v0.5.1：只在信号命中的事件轮写关系；无 target / 寒暄轮零写入。"""
         cfg = agent["cfg"]
         if not relation_enabled(cfg):
             return
@@ -454,39 +454,35 @@ class EntertainmentWorker(QThread):
         if not sku:
             return
         target = self._agent_id(previous) if previous else ("", "")
-        tkey = target_key(*target) if target[0] else "owner"
-        data = ensure_relations(sku, stem, [target] if target[0] else ())
-        changed = False
-        if target[0] and conflict_signal(text):
-            for left, right in ((agent, previous), (previous, agent)):
-                lsku, lstem = self._agent_id(left)
-                if not lsku:
-                    continue
-                other = load_relations(lsku, lstem)
-                if apply_conflict(other, target_key(*self._agent_id(right)),
-                                  self._session_id):
-                    save_relations(other)
+        if not target[0]:
             return
-        if apply_familiarity(data, tkey, 1):
-            changed = True
-        if target[0] and note_calm(data, tkey, self._session_id, need=3):
-            changed = True
-        if target[0]:
-            familiarity = (data.get("familiarity") or {}).get(tkey)
-            familiarity = familiarity if isinstance(familiarity, int) else 0
-            hearts = hearts_of(data, tkey)
-            for entry in load_lore(*target):
-                if entry.get("source") == "inferred":
-                    continue
-                if hearts < int(entry.get("min_hearts") or 0):
-                    continue
-                if familiarity < int(entry.get("min_familiarity") or 0):
-                    continue
-                if unlock_lore(data, entry.get("id")):
-                    changed = True
-                    break
-        if changed:
-            save_relations(data)
+        tkey = target_key(*target)
+        data = ensure_relations(sku, stem, [target])
+        stance = _stance(text)
+        if stance == "disagree" or conflict_signal(text):
+            kind, delta = "conflict", -50
+        elif stance == "agree":
+            kind, delta = "support", 50
+        else:
+            return                      # 没表态 → 不改内容、不刷新 mtime
+        if not claim_signal(data, tkey, kind, self._session_id):
+            return                      # 同场同类信号已用过，不重复刷
+        apply_affinity_delta(data, tkey, delta)
+        apply_familiarity(data, tkey, 1)
+        note_calm(data, tkey, self._session_id, need=3)
+        familiarity = (data.get("familiarity") or {}).get(tkey)
+        familiarity = familiarity if isinstance(familiarity, int) else 0
+        hearts = hearts_of(data, tkey)
+        for entry in load_lore(*target):
+            if entry.get("source") == "inferred":
+                continue
+            if hearts < int(entry.get("min_hearts") or 0):
+                continue
+            if familiarity < int(entry.get("min_familiarity") or 0):
+                continue
+            if unlock_lore(data, entry.get("id")):
+                break
+        save_relations(data)
 
     def _distill(self, agent: dict, prompt: str) -> str:
         cfg = self._agent_cfg(agent)

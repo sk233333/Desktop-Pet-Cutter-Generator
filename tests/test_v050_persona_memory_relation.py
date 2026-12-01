@@ -180,6 +180,10 @@ def test_bilateral_init_and_clamp(tmp_path):
     assert a["hearts"]["owner"] == 2
     assert a["hearts"]["b::y"] == 2
     assert b["hearts"]["a::x"] == 2
+    # v0.5.1：新 pair 一律 2/50，双侧各写一份
+    assert a["affinity"]["owner"] == 50
+    assert a["affinity"]["b::y"] == 50
+    assert b["affinity"]["a::x"] == 50
     assert rs.clamp_hearts(9) is None and rs.clamp_hearts(3) == 3
     assert rs.set_hearts(b, "a::x", 9) is False
     assert rs.set_hearts(b, "a::x", 0, "user_explicit") is True
@@ -196,20 +200,67 @@ def test_conflict_cap_cooldown_and_floor(tmp_path):
     assert data["hearts"]["b::y"] == 0
 
 
-def test_revive_and_decay_floor(tmp_path):
+def test_no_time_decay_and_revive(tmp_path):
     data = rs.load_relations("a", "x", tmp_path)
     data["hearts"] = {"owner": 2}
     assert rs.apply_revive(data, "owner", "s1") is True
     assert rs.apply_revive(data, "owner", "s1") is False
     assert data["hearts"]["owner"] == 3
-    data["hearts"]["owner"] = 1
+    # 取消时间衰减：函数已移除，跨 30 天读盘不写回、不 mtime 变化
+    assert not hasattr(rs, "apply_decay")
     data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S",
                                        time.localtime(time.time() - 30 * 86400))
-    assert rs.apply_decay(data, "owner", idle_seconds=86400) is False
-    assert data["hearts"]["owner"] == 1
-    data["hearts"]["owner"] = 3
-    assert rs.apply_decay(data, "owner", idle_seconds=86400) is True
-    assert data["hearts"]["owner"] == 2
+    assert rs.save_relations(data, tmp_path) is True
+    path = rs.relation_path("a", "x", tmp_path)
+    before = path.read_bytes()
+    stamp = path.stat().st_mtime_ns
+    loaded = rs.load_relations("a", "x", tmp_path)
+    assert loaded["hearts"]["owner"] == 3
+    assert path.read_bytes() == before
+    assert path.stat().st_mtime_ns == stamp
+
+
+def test_affinity_progress_cap_and_overflow(tmp_path):
+    data = rs.load_relations("a", "x", tmp_path)
+    data["hearts"] = {"b::y": 2}
+    data["affinity"] = {"b::y": 85}
+    assert rs.apply_affinity_delta(data, "b::y", -50) is True
+    assert (rs.hearts_of(data, "b::y"),
+            rs.affinity_of(data, "b::y")) == (2, 35)   # 2/85 − 50 = 2/35
+    data["affinity"]["b::y"] = 50
+    assert rs.apply_affinity_delta(data, "b::y", 50) is True
+    assert (rs.hearts_of(data, "b::y"),
+            rs.affinity_of(data, "b::y")) == (3, 0)    # 2/50 + 50 = 3/0
+    # 5 心封顶不溢出；单次 ±50 封顶（传 -80 仍按 -50）
+    data["hearts"]["b::y"] = 5
+    data["affinity"]["b::y"] = 99
+    rs.apply_affinity_delta(data, "b::y", 50)
+    assert (data["hearts"]["b::y"], rs.affinity_of(data, "b::y")) == (5, 99)
+    data["hearts"]["b::y"] = 0
+    data["affinity"]["b::y"] = 0
+    rs.apply_affinity_delta(data, "b::y", -80)
+    assert (data["hearts"]["b::y"], rs.affinity_of(data, "b::y")) == (0, 0)
+    data["hearts"]["b::y"] = 2
+    data["affinity"]["b::y"] = 95
+    rs.apply_affinity_delta(data, "b::y", -80)
+    assert (data["hearts"]["b::y"],
+            rs.affinity_of(data, "b::y")) == (2, 45)
+
+
+def test_signal_once_per_session_and_one_way():
+    data = {"hearts": {}, "affinity": {}, "cooldown": {}}
+    assert rs.claim_signal(data, "b::y", "conflict", "s1") is True
+    assert rs.claim_signal(data, "b::y", "conflict", "s1") is False
+    assert rs.claim_signal(data, "b::y", "support", "s1") is True
+    assert rs.claim_signal(data, "b::y", "conflict", "s2") is True
+    # 默认单向：只改 A→B 这一格，B→A 仍是初始
+    a = {"hearts": {"b::y": 2}, "affinity": {"b::y": 50},
+         "cooldown": {}, "sources": {}, "last_event_at": {}}
+    b = {"hearts": {"a::x": 2}, "affinity": {"a::x": 50}}
+    rs.apply_affinity_delta(a, "b::y", 50)
+    assert (rs.hearts_of(a, "b::y"), rs.affinity_of(a, "b::y")) == (3, 0)
+    assert rs.hearts_of(b, "a::x") == 2
+    assert rs.affinity_of(b, "a::x") == 50
 
 
 def test_calm_streak_and_unlock(tmp_path):
