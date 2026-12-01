@@ -164,10 +164,10 @@ def test_persona_does_not_change_wordlist():
 def test_wiring_is_per_request_and_guarded():
     worker = (ROOT / "desktop_pet" / "chat_worker.py").read_text(
         encoding="utf-8")
-    assert "persona_block(self.sku, self.cfg)" in worker
+    assert "persona_block(self.sku, self.cfg, stem=self.stem)" in worker
     assert "guard_reply(" in worker
     window = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
-    assert 'persona_block(self.sku, cfg, mode="task")' in window
+    assert 'persona_block(self.sku, cfg, mode="task",' in window
     assert "guard_reply(" in window
     ui = (ROOT / "desktop_pet" / "multi_agent_ui.py").read_text(
         encoding="utf-8")

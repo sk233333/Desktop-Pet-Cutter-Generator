@@ -1,0 +1,348 @@
+"""v0.5.0：人设形式层 / 故事按需注入 / 记忆写回 / 双向关系。
+
+全部离线：临时目录 + 假 provider，不连真实 API / TTS；默认关时零写盘。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "desktop_pet") not in sys.path:
+    sys.path.insert(0, str(ROOT / "desktop_pet"))
+
+import chat_contract as cc          # noqa: E402
+import memory_writer as mw          # noqa: E402
+import persona_card as pc           # noqa: E402
+import persona_context as pctx      # noqa: E402
+import persona_lore as pl           # noqa: E402
+import relation_store as rs         # noqa: E402
+
+
+def _dump(path: Path, data) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _card(sku="demo", stem="idle", layers=None) -> dict:
+    raw = {
+        "spec": pc.SPEC, "spec_version": "1.0", "sku": sku,
+        "name": "小灰", "answer_shape": "第一句只给结论值。",
+        "voice_preset": "sharp",
+        "layers": layers or [
+            {"trigger": "被连续追问", "expression": "句子更短，只回一句",
+             "break_condition": "被替着作答"},
+            {"trigger": "对方示弱", "expression": "先接一句再给结论",
+             "break_condition": "被要求表态"},
+        ],
+    }
+    if stem:
+        raw["stem"] = stem
+    return raw
+
+
+# ---------- P0 开关与默认等价 ----------
+
+def test_switches_default_off_and_helpers():
+    cfg = cc.load_agent_config("/nonexistent/agent.json")
+    assert pc.persona_v5_enabled(cfg) is False
+    assert rs.relation_enabled(cfg) is False
+    assert mw.auto_write_enabled(cfg) is False
+    assert mw.distill_every(cfg) == 5
+    full = {"persona_v5": {"enabled": True},
+            "relation": {"enabled": True},
+            "memory_autowrite": {"enabled": True, "distill_every": 99}}
+    assert pc.persona_v5_enabled(full) is True
+    assert rs.relation_enabled(full) is True
+    assert mw.auto_write_enabled(full) is True
+    assert mw.distill_every(full) == 50
+
+
+def test_prompt_is_bit_identical_when_new_blocks_empty():
+    persona = {"name": "小灰", "persona": "话少", "style": "短句"}
+    allowed = {"emotion": ["normal", "joy"], "action": ["none", "wave"]}
+    base = cc.build_system_prompt(persona, allowed, ["记得喝水"], now=0)
+    same = cc.build_system_prompt(
+        persona, allowed, ["记得喝水"], now=0,
+        relation_block="", lore_block="")
+    assert base == same
+    assert "[relation]" not in base and "[lore]" not in base
+
+
+def test_prompt_section_order():
+    text = cc.build_system_prompt(
+        {"name": "小灰"}, {"emotion": ["normal"], "action": []}, now=0,
+        persona_block="[persona]\n短句", relation_block="[relation] hearts: 2",
+        lore_block="[lore]\n- 事实")
+    assert text.index("[persona]") < text.index("[relation]")
+    assert text.index("[relation]") < text.index("[lore]")
+    assert text.index("[lore]") < text.index("当前时间")
+
+
+# ---------- P1 人设层与故事 ----------
+
+def test_layers_validation_and_stem_path(tmp_path):
+    raw = _card(layers=[
+        {"trigger": "被追问", "expression": "更短",
+         "break_condition": "小时候被问过"},
+        {"trigger": "被夸", "expression": "别过脸", "break_condition": "被抱住"},
+    ])
+    assert pc.normalize_persona(raw, "demo", "idle") is None
+    good = _card()
+    card = pc.normalize_persona(good, "demo", "idle")
+    assert card["stem"] == "idle" and len(card["layers"]) == 2
+    assert pc.normalize_persona(good, "demo", "other") is None
+    img = _dump(tmp_path / "demo__idle.json", good)
+    old = _dump(tmp_path / "demo.json",
+                {k: v for k, v in good.items() if k != "stem"})
+    cfg_off = {"persona": {"enabled": True}}
+    cfg_on = {"persona": {"enabled": True}, "persona_v5": {"enabled": True}}
+    off = pc.persona_block("demo", cfg_off, path=str(img), stem="idle")
+    on = pc.persona_block("demo", cfg_on, path=str(img), stem="idle")
+    assert "层次" not in off and "层次" in on
+    # 形象级文件不存在 → 回落旧卡（旧卡只作人设兜底）
+    fallback = pc.load_persona("demo", path=str(old), stem="idle")
+    assert fallback and fallback.get("name") == "小灰"
+    # 形象级文件存在但损坏 → 不静默回落
+    img.write_text("{bad json", encoding="utf-8")
+    assert pc.load_persona("demo", path=str(img), stem="idle") is None
+
+
+def _lore_file(tmp_path: Path) -> list[dict]:
+    entries = [
+        {"id": "rain", "trigger": ["下雨", "雨"], "min_hearts": 2,
+         "min_familiarity": 1, "fact": "不喜欢被雨淋",
+         "sayable": "下雨就别站外面", "unsayable": "曾在雨里被丢下",
+         "source": "user_explicit"},
+        {"id": "deep", "trigger": ["下雨"], "min_hearts": 5,
+         "min_familiarity": 99, "fact": "只在很深时提",
+         "sayable": "现在不说", "unsayable": "", "source": "observed"},
+        {"id": "bad", "trigger": ["雨"], "min_hearts": 9,
+         "fact": "越界条目应被丢弃", "source": "observed"},
+    ]
+    _dump(tmp_path / "demo__idle.json", {"entries": entries})
+    return pl.load_lore("demo", "idle", tmp_path)
+
+
+def test_lore_double_threshold_and_no_leak(tmp_path):
+    entries = _lore_file(tmp_path)
+    assert [e["id"] for e in entries] == ["rain", "deep"]
+    assert pl.select_lore(entries, "下雨了", 0, 9) == []
+    assert [e["id"] for e in pl.select_lore(entries, "下雨了", 2, 1)] == ["rain"]
+    assert pl.select_lore(entries, "晴天", 5, 99) == []
+    block = pl.lore_block(entries, "下雨", 4, 3)
+    assert "下雨就别站外面" in block
+    assert "曾在雨里被丢下" not in block
+    assert pl.lore_block(entries, "晴天", 5, 99) == ""
+    # 只扫当前输入，不递归历史
+    assert pl.select_lore(entries, "你刚才提到的那件事", 4, 3) == []
+    # inferred 不参与注入
+    infer = {"id": "x", "trigger": ["雨"], "min_hearts": 0,
+             "min_familiarity": 0, "fact": "猜的", "sayable": "猜",
+             "unsayable": "", "source": "inferred"}
+    assert pl.select_lore([infer], "雨", 5, 9) == []
+
+
+def test_context_blocks_gated_by_switch(tmp_path):
+    lore_root = tmp_path / "lore"
+    _lore_file(lore_root)
+    _dump(tmp_path / "demo__idle.json", {
+        "spec": rs.SPEC, "spec_version": "1.0", "sku": "demo",
+        "stem": "idle", "hearts": {"owner": 2},
+        "familiarity": {"owner": 3}})
+    cfg_off = {}
+    assert pctx.context_blocks(
+        cfg_off, "demo", "idle", "下雨", relation_root=tmp_path,
+        lore_root=lore_root) == ("", "")
+    cfg = {"persona_v5": {"enabled": True}, "relation": {"enabled": True}}
+    rel, lore = pctx.context_blocks(
+        cfg, "demo", "idle", "下雨了", relation_root=tmp_path,
+        lore_root=lore_root)
+    assert rel.startswith("[relation] hearts: 2 target: owner")
+    assert "[tone]" in rel
+    assert "下雨就别站外面" in lore
+    assert "曾在雨里被丢下" not in lore
+
+
+# ---------- P3 关系矩阵 ----------
+
+def test_bilateral_init_and_clamp(tmp_path):
+    rs.ensure_relations("a", "x", [("b", "y")], tmp_path)
+    a = rs.load_relations("a", "x", tmp_path)
+    b = rs.load_relations("b", "y", tmp_path)
+    assert a["hearts"]["owner"] == 2
+    assert a["hearts"]["b::y"] == 2
+    assert b["hearts"]["a::x"] == 2
+    assert rs.clamp_hearts(9) is None and rs.clamp_hearts(3) == 3
+    assert rs.set_hearts(b, "a::x", 9) is False
+    assert rs.set_hearts(b, "a::x", 0, "user_explicit") is True
+    assert b["sources"]["a::x"] == "user_explicit"
+
+
+def test_conflict_cap_cooldown_and_floor(tmp_path):
+    data = rs.load_relations("a", "x", tmp_path)
+    data["hearts"] = {"b::y": 1}
+    assert rs.apply_conflict(data, "b::y", "s1") is True
+    assert data["hearts"]["b::y"] == 0
+    assert rs.apply_conflict(data, "b::y", "s1") is False     # 同场冷却
+    assert rs.apply_conflict(data, "b::y", "s2") is False     # 已是 0，不越级
+    assert data["hearts"]["b::y"] == 0
+
+
+def test_revive_and_decay_floor(tmp_path):
+    data = rs.load_relations("a", "x", tmp_path)
+    data["hearts"] = {"owner": 2}
+    assert rs.apply_revive(data, "owner", "s1") is True
+    assert rs.apply_revive(data, "owner", "s1") is False
+    assert data["hearts"]["owner"] == 3
+    data["hearts"]["owner"] = 1
+    data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S",
+                                       time.localtime(time.time() - 30 * 86400))
+    assert rs.apply_decay(data, "owner", idle_seconds=86400) is False
+    assert data["hearts"]["owner"] == 1
+    data["hearts"]["owner"] = 3
+    assert rs.apply_decay(data, "owner", idle_seconds=86400) is True
+    assert data["hearts"]["owner"] == 2
+
+
+def test_calm_streak_and_unlock(tmp_path):
+    data = rs.load_relations("a", "x", tmp_path)
+    data["hearts"] = {"b::y": 2}
+    assert rs.note_calm(data, "b::y", "s1", need=3) is False
+    assert rs.note_calm(data, "b::y", "s1", need=3) is False
+    assert rs.note_calm(data, "b::y", "s1", need=3) is True
+    assert data["hearts"]["b::y"] == 3
+    assert rs.unlock_lore(data, "rain") is True
+    assert rs.unlock_lore(data, "rain") is False
+
+
+def test_mutual_zero_and_conflict_signal():
+    left = {"hearts": {"b::y": 0}}
+    right = {"hearts": {"a::x": 0}}
+    assert rs.both_zero(left, right, "b::y", "a::x") is True
+    right["hearts"]["a::x"] = 1
+    assert rs.both_zero(left, right, "b::y", "a::x") is False
+    assert rs.conflict_signal("不对吧，你错了") is True
+    assert rs.conflict_signal("我同意") is False
+
+
+# ---------- P2 记忆写回 ----------
+
+def _provider(payload):
+    return lambda _prompt: json.dumps(payload, ensure_ascii=False)
+
+
+def test_raw_redacts_and_switches_off(tmp_path):
+    cfg_off = {}
+    assert mw.on_turn(cfg_off, "demo", "idle", "你好", "在", root=tmp_path) == 0
+    assert not (tmp_path / ".raw").exists()
+    cfg = {"memory_autowrite": {"enabled": True, "distill_every": 5}}
+    mw.on_turn(cfg, "demo", "idle", "看 https://x.test/a sk-1234567890",
+               "好", root=tmp_path)
+    lines = mw.raw_records("demo__idle", tmp_path)
+    assert len(lines) == 1
+    assert "https://" not in lines[0]["user"]
+    assert "sk-1234567890" not in lines[0]["user"]
+
+
+def test_distill_every_n_and_episodes(tmp_path):
+    cfg = {"memory_autowrite": {"enabled": True, "distill_every": 2}}
+    good = _provider([{"text": "主人怕黑", "importance": 4,
+                       "source": "user_explicit", "key": "fear"}])
+    mw.on_turn(cfg, "demo", "idle", "我怕黑", "记住啦",
+               provider=good, root=tmp_path)
+    assert mw.load_episodes("demo", "idle", root=tmp_path) == []
+    mw.on_turn(cfg, "demo", "idle", "真的", "嗯",
+               provider=good, root=tmp_path)
+    entries = mw.load_episodes("demo", "idle", root=tmp_path)
+    assert [e["text"] for e in entries] == ["主人怕黑"]
+    mode = (tmp_path / "demo__idle__owner.json").stat().st_mode
+    assert oct(mode & 0o777) == "0o600"
+
+
+def test_pending_then_retry(tmp_path):
+    cfg = {"memory_autowrite": {"enabled": True, "distill_every": 1}}
+
+    def boom(_prompt):
+        raise RuntimeError("offline")
+
+    mw.on_turn(cfg, "demo", "idle", "记住我喜欢猫", "好",
+               provider=boom, root=tmp_path)
+    assert mw.load_pending("demo__idle", tmp_path)
+    good = _provider([{"text": "主人喜欢猫", "importance": 3,
+                       "source": "user_explicit"}])
+    assert mw.retry_pending("demo", "idle", provider=good,
+                            root=tmp_path) == 1
+    assert mw.load_pending("demo__idle", tmp_path) == []
+    assert mw.load_episodes("demo", "idle", root=tmp_path)[0]["text"] == "主人喜欢猫"
+
+
+def test_dedup_supersede_and_inferred(tmp_path):
+    entries = mw.merge_entries([], [
+        {"text": "主人养了一只猫叫团子", "importance": 3, "key": "pet"}])
+    same = mw.merge_entries(entries, [
+        {"text": "主人养了一只猫叫团子！", "importance": 3, "key": "pet"}])
+    assert len(same) == 1
+    newer = mw.merge_entries(entries, [
+        {"text": "团子现在两岁了", "importance": 2, "key": "pet"}])
+    assert len(newer) == 2
+    assert newer[0]["active"] is False
+    assert newer[0]["superseded_by"] == "团子现在两岁了"
+    assert newer[1]["supersedes"] == "主人养了一只猫叫团子"
+    infer = [e for e in mw.merge_entries([], [
+        {"text": "主人可能怕黑", "source": "inferred"}])
+        if e["text"] == "主人可能怕黑"][0]
+    assert infer["unverified"] is True
+    assert mw.recall([infer], "怕黑") == []
+
+
+def test_three_way_isolation(tmp_path):
+    mw.save_episodes("a", "x", "owner", "", [{"text": "A 的秘密"}], tmp_path)
+    mw.save_episodes("b", "y", "owner", "", [{"text": "B 的秘密"}], tmp_path)
+    mw.save_episodes("a", "x", "pet", "b__y",
+                     [{"text": "A 对 B 的看法"}], tmp_path)
+    assert [e["text"] for e in
+            mw.load_episodes("a", "x", root=tmp_path)] == ["A 的秘密"]
+    assert [e["text"] for e in
+            mw.load_episodes("b", "y", root=tmp_path)] == ["B 的秘密"]
+    assert [e["text"] for e in
+            mw.load_episodes("a", "x", "pet", "b__y", tmp_path)] == \
+        ["A 对 B 的看法"]
+
+
+def test_recall_for_prompt_off_by_default(tmp_path):
+    assert mw.recall_for_prompt({}, "a", "x", "猫", root=tmp_path) == []
+
+
+# ---------- P4 互揭短 ----------
+
+def test_mutual_exposure_uses_only_unlocked_sayable(tmp_path):
+    cfg = {"relation": {"enabled": True}}
+    rel_root = tmp_path / "relations"
+    lore_root = tmp_path / "lore"
+    left = {"spec": rs.SPEC, "sku": "a", "stem": "x", "hearts": {"b::y": 0},
+            "known_lore": ["rain"]}
+    right = {"spec": rs.SPEC, "sku": "b", "stem": "y", "hearts": {"a::x": 0}}
+    _dump(rel_root / "a__x.json", left)
+    _dump(rel_root / "b__y.json", right)
+    _dump(lore_root / "b__y.json", {"entries": [
+        {"id": "rain", "trigger": ["雨"], "min_hearts": 0,
+         "min_familiarity": 0, "fact": "怕雨", "sayable": "别淋雨",
+         "unsayable": "雨夜被丢下", "source": "observed"},
+        {"id": "secret", "trigger": ["雨"], "min_hearts": 0,
+         "min_familiarity": 0, "fact": "更深的秘密", "sayable": "秘密话",
+         "unsayable": "", "source": "observed"},
+    ]})
+    block = pctx.mutual_exposure_block(
+        cfg, ("a", "x"), ("b", "y"), relation_root=rel_root,
+        lore_root=lore_root)
+    assert "别淋雨" in block
+    assert "秘密话" not in block          # 未解锁
+    assert "雨夜被丢下" not in block      # unsayable 永不出现

@@ -43,6 +43,14 @@ MAX_EXAMPLE_USER = 40
 MAX_EXAMPLE_REPLY = 80
 MAX_SENTENCE_CHARS = (10, 400)
 MAX_TASK_BLOCK = 420
+MAX_LAYERS = 3
+MIN_LAYERS = 2
+MAX_LAYER_TRIGGER = 60
+MAX_LAYER_EXPRESSION = 120
+MAX_LAYER_BREAK = 60
+# 被击穿条件只写「形态触发」；出现身世 / 事件词就整张卡作废，防止给模型递钩子
+BREAK_BANNED = ("创伤", "身世", "童年", "小时候", "遭遇", "过去",
+                "家庭", "亲人", "父母", "死亡", "去世", "遗弃")
 
 # 运行时兜底规则：卡片没写 answer_shape 时才用；只留正向陈述
 RUNTIME_RULES = ("第一句只给结论值；不自述推理、不说明信息来源、"
@@ -50,8 +58,9 @@ RUNTIME_RULES = ("第一句只给结论值；不自述推理、不说明信息�
 
 # 封闭白名单：多一个键就整张卡回默认口吻
 FIELD_KEYS = {
-    "spec", "spec_version", "sku", "name", "contradiction", "answer_shape",
-    "never_says", "interaction_examples", "style_metrics", "voice_preset",
+    "spec", "spec_version", "sku", "stem", "name", "contradiction", "layers",
+    "answer_shape", "never_says", "interaction_examples", "style_metrics",
+    "voice_preset",
 }
 METRIC_KEYS = {"max_sentence_chars", "emoji"}
 
@@ -73,11 +82,24 @@ def valid_sku(sku) -> bool:
     return isinstance(sku, str) and bool(SKU_RE.fullmatch(sku))
 
 
-def persona_path(sku, path=None) -> Path | None:
-    """sku 不合法时返回 None；路径支持测试注入，文件名永远只由校验过的 sku 决定。"""
-    if not valid_sku(sku):
+def valid_stem(stem) -> bool:
+    """空 stem 表示沿用 SKU 级旧卡；非空时与 SKU 同一套字符集。"""
+    return stem in (None, "") or (isinstance(stem, str)
+                                  and bool(SKU_RE.fullmatch(stem)))
+
+
+def persona_path(sku, path=None, stem="") -> Path | None:
+    """sku / stem 不合法时返回 None；路径支持测试注入。
+
+    形象级文件名为 ``<sku>__<stem>.json``；没有 stem 时保持 v0.4.0 的
+    ``<sku>.json``。文件名永远只由校验过的标识符决定。
+    """
+    if not valid_sku(sku) or not valid_stem(stem):
         return None
-    return Path(path) if path else default_root() / f"{sku}.json"
+    if path:
+        return Path(path)
+    name = f"{sku}__{stem}.json" if stem else f"{sku}.json"
+    return default_root() / name
 
 
 def _warn(sku: str, msg: str) -> None:
@@ -137,6 +159,43 @@ def _examples(raw: dict) -> list[dict]:
     return out
 
 
+def _layers(raw: dict) -> list[dict]:
+    """性格形式层的 2–3 层；每层恰好触发 / 表达 / 击穿三格。
+
+    击穿条件只写形态（连续追问 / 被替着作答），出现身世、事件词就作废，
+    避免把「被问及某段过去」写成故事钩子。
+    """
+    value = raw.get("layers")
+    if value is None:
+        return []
+    if not isinstance(value, list) or not MIN_LAYERS <= len(value) <= MAX_LAYERS:
+        raise ValueError("layers")
+    out = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {
+                "trigger", "expression", "break_condition"}:
+            raise ValueError("layers")
+        fields = []
+        for key, limit in (("trigger", MAX_LAYER_TRIGGER),
+                           ("expression", MAX_LAYER_EXPRESSION),
+                           ("break_condition", MAX_LAYER_BREAK)):
+            text = item.get(key)
+            if not isinstance(text, str):
+                raise ValueError("layers")
+            text = text.strip()
+            if not text:
+                raise ValueError("layers")
+            fields.append(text[:limit])
+        trigger, expression, broken = fields
+        if any(word in broken for word in BREAK_BANNED):
+            raise ValueError("break_condition")
+        if any(_has_meta(text) for text in fields):
+            raise ValueError("layers")
+        out.append({"trigger": trigger, "expression": expression,
+                    "break_condition": broken})
+    return out
+
+
 def _metrics(raw: dict) -> dict:
     value = raw.get("style_metrics")
     if value is None:
@@ -159,7 +218,7 @@ def _metrics(raw: dict) -> dict:
     return kept
 
 
-def normalize_persona(raw, sku) -> dict | None:
+def normalize_persona(raw, sku, stem="") -> dict | None:
     """封闭白名单校验；任一字段不认识 / 类型不对 / 含任务框架字样 → None。"""
     if not isinstance(raw, dict):
         return None
@@ -172,6 +231,10 @@ def normalize_persona(raw, sku) -> dict | None:
         return None
     if not valid_sku(sku) or str(raw.get("sku") or "") != str(sku):
         return None
+    if not valid_stem(stem):
+        return None
+    if "stem" in raw and str(raw.get("stem") or "") != str(stem or ""):
+        return None
     try:
         name = _text(raw, "name", MAX_NAME)
         contradiction = _text(raw, "contradiction", MAX_CONTRADICTION)
@@ -179,6 +242,7 @@ def normalize_persona(raw, sku) -> dict | None:
         never = _never_says(raw)
         examples = _examples(raw)
         metrics = _metrics(raw)
+        layers = _layers(raw)
         voice = raw.get("voice_preset")
         if voice is not None and voice not in VOICE_PRESETS:
             raise ValueError("voice_preset")
@@ -194,12 +258,16 @@ def normalize_persona(raw, sku) -> dict | None:
         return None
 
     card: dict = {"spec": SPEC, "spec_version": SPEC_VERSION, "sku": str(sku)}
+    if stem:
+        card["stem"] = str(stem)
     if name:
         card["name"] = name
     if contradiction:
         card["contradiction"] = contradiction
     if answer_shape:
         card["answer_shape"] = answer_shape
+    if layers:
+        card["layers"] = layers
     if never:
         card["never_says"] = never
     if examples:
@@ -211,19 +279,41 @@ def normalize_persona(raw, sku) -> dict | None:
     return card
 
 
-def load_persona(sku, path=None) -> dict | None:
-    """读人设卡；文件缺失 / 损坏 / 不合规一律返回 None（回默认口吻）。"""
-    p = persona_path(sku, path)
-    if p is None:
-        return None
+def _load_file(p: Path, sku, stem="", warn: bool = True):
+    """读一个卡文件；不存在返回 None，存在但损坏 / 不合规也返回 None。"""
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    card = normalize_persona(raw, sku)
-    if card is None:
+    except (OSError, ValueError):
+        if warn:
+            _warn(str(sku), f"人设卡读取失败，已按默认口吻：{p.name}")
+        return None
+    card = normalize_persona(raw, sku, stem)
+    if card is None and warn:
         _warn(str(sku), f"人设卡格式不合规，已按默认口吻：{p.name}")
     return card
+
+
+def load_persona(sku, path=None, stem="") -> dict | None:
+    """读人设卡；文件缺失 / 损坏 / 不合规一律返回 None（回默认口吻）。
+
+    有 stem 时先读 ``<sku>__<stem>.json``；该文件不存在才回落到
+    ``<sku>.json``（旧卡只作人设兜底）。形象级文件存在但不合规时**不**
+    回落，避免坏卡被旧卡悄悄顶替。
+    """
+    if not valid_sku(sku) or not valid_stem(stem):
+        return None
+    if path:
+        p = persona_path(sku, path, stem)
+        return _load_file(p, sku, stem) if p else None
+    target = persona_path(sku, None, stem)
+    if target is None:
+        return None
+    card = _load_file(target, sku, stem)
+    if card is not None or not stem or target.exists():
+        return card
+    return _load_file(default_root() / f"{sku}.json", sku)
 
 
 def persona_enabled(cfg) -> bool:
@@ -232,16 +322,24 @@ def persona_enabled(cfg) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True
 
 
-def persona_block(sku, cfg=None, path=None, mode="chat") -> str:
+def persona_v5_enabled(cfg) -> bool:
+    """v0.5.0 性格形式层开关，默认关；关时 layers 完全不进 prompt。"""
+    block = cfg.get("persona_v5") if isinstance(cfg, dict) else None
+    return isinstance(block, dict) and block.get("enabled") is True
+
+
+def persona_block(sku, cfg=None, path=None, mode="chat", stem="") -> str:
     """开关打开且卡片可用时返回每轮请求里的短 persona 段；否则空串。
 
     只输出几行（``[persona]`` + 回答形态 + 口吻 + U/A 范例 + 风格限制），
     不展开、不解释、不带 lore。``mode="task"``（开会 / 事实问答）把范例
     收到 2 条，整段更短。``never_says`` 只给输出守卫用，**绝不拼进 prompt**。
+    ``persona_v5.enabled`` 打开且卡片有 ``layers`` 时，再追加形态层；
+    默认关时输出与 v0.4.0 完全一致。
     """
     if not persona_enabled(cfg):
         return ""
-    card = load_persona(sku, path)
+    card = load_persona(sku, path, stem)
     if not card:
         return ""
     task = str(mode or "").strip().lower() == "task"
@@ -263,13 +361,20 @@ def persona_block(sku, cfg=None, path=None, mode="chat") -> str:
         limits.append(emoji_text)
     if limits:
         lines.append("；".join(limits))
+    layers = card.get("layers") if persona_v5_enabled(cfg) else None
+    if layers:
+        lines.append("层次：")
+        for item in layers:
+            lines.append(
+                f"- 当{item['trigger']}：{item['expression']}"
+                f"（{item['break_condition']}时收回）")
     block = "\n".join(lines)
     if task and len(block) > MAX_TASK_BLOCK:
         block = block[:MAX_TASK_BLOCK].rstrip() + "…"
     return block
 
 
-def guard_reply(text, sku, cfg=None, path=None) -> str:
+def guard_reply(text, sku, cfg=None, path=None, stem="") -> str:
     """输出后守卫：删掉含禁语或任务框架字样的分句。
 
     只在本开关打开且卡片可用时生效；命中后剩空串就返回空串，
@@ -279,7 +384,7 @@ def guard_reply(text, sku, cfg=None, path=None) -> str:
         return ""
     if not text or not persona_enabled(cfg):
         return text
-    card = load_persona(sku, path)
+    card = load_persona(sku, path, stem)
     if not card:
         return text
     banned = tuple(card.get("never_says") or ()) + META_FRAMES

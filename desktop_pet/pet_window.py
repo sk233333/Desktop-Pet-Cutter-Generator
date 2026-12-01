@@ -1835,7 +1835,8 @@ class PetWindow(QWidget):
         persona = resolve_persona(cfg, self.sku, self.stem)
         sys_msg = build_system_prompt(
             persona, self.chat_allowed,
-            persona_block=persona_block(self.sku, cfg, mode="task"))
+            persona_block=persona_block(self.sku, cfg, mode="task",
+                                        stem=self.stem))
         messages = [{"role": "user", "content": question}]
         box: dict = {}
 
@@ -1854,7 +1855,8 @@ class PetWindow(QWidget):
             return {"ok": False, "error": "询问超时，模型暂未返回"}
         if box.get("error"):
             return {"ok": False, "error": box["error"]}
-        answer = guard_reply(str(box.get("text") or ""), self.sku, cfg).strip()
+        answer = guard_reply(str(box.get("text") or ""), self.sku, cfg,
+                             stem=self.stem).strip()
         if not answer:
             return {"ok": False, "error": "模型没有返回内容"}
         append_turn(pet_key(self.sku, self.stem), question, answer)

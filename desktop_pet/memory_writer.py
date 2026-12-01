@@ -1,0 +1,553 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""记忆写回管道：每轮原文 → 每 N 轮蒸馏 → episodes（白名单、0600）。
+
+落点全部在 ``~/.config/desktop_pet/memory/``：
+
+```
+<scope>__owner.json             对主人的 episodes
+<scope>__pet__<other>.json      对另一只桌宠的 episodes
+<scope>__meeting.json           群聊 / 娱乐讨论的 episodes
+.raw/YYYY-MM-DD.jsonl           每轮原文（追加，不调模型）
+.pending/pending.jsonl          蒸馏失败暂存，下轮补写
+```
+
+``scope`` 是形象级 ``<sku>__<stem>``。三类记忆物理分文件，A 的 episodes
+不会进 B 的请求。所有条目走白名单；不存 URL / key，``inferred`` 一律标
+``unverified`` 且不参与召回。本模块零 Qt、零网络；蒸馏只用调用侧注入的
+``provider(prompt) -> str``。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+SPEC = "desktop_pet_episodes"
+SPEC_VERSION = "1.0"
+SOURCES = ("user_explicit", "observed", "inferred")
+ENTRY_KEYS = {"text", "at", "importance", "source", "active", "key",
+              "supersedes", "unverified", "superseded_by"}
+MAX_TEXT = 200
+MAX_RAW = 300
+MAX_EPISODES = 200
+MAX_IMPORTANCE = 5
+DEDUP_RATIO = 0.92
+DEFAULT_DISTILL_EVERY = 5
+MIN_DISTILL_EVERY = 1
+MAX_DISTILL_EVERY = 50
+MAX_DISTILL_ITEMS = 4
+SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+SCOPE_RE = re.compile(r"^[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$")
+_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
+_KEY_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{12,}|"
+                     r"ghp_[A-Za-z0-9]{20,})\b")
+WARN_DEDUP: set[str] = set()
+
+
+def default_root() -> Path:
+    return Path.home() / ".config" / "desktop_pet" / "memory"
+
+
+def valid_sku(sku) -> bool:
+    return isinstance(sku, str) and bool(SKU_RE.fullmatch(sku))
+
+
+def valid_stem(stem) -> bool:
+    return stem in (None, "") or (isinstance(stem, str)
+                                  and bool(SKU_RE.fullmatch(stem)))
+
+
+def scope_key(sku, stem="") -> str:
+    sku, stem = str(sku or ""), str(stem or "")
+    return f"{sku}__{stem}" if sku and stem else sku
+
+
+def auto_write_enabled(cfg) -> bool:
+    block = cfg.get("memory_autowrite") if isinstance(cfg, dict) else None
+    return isinstance(block, dict) and block.get("enabled") is True
+
+
+def distill_every(cfg) -> int:
+    block = cfg.get("memory_autowrite") if isinstance(cfg, dict) else None
+    raw = block.get("distill_every") if isinstance(block, dict) else None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_DISTILL_EVERY
+    return max(MIN_DISTILL_EVERY, min(MAX_DISTILL_EVERY, value))
+
+
+def _warn(key: str, msg: str) -> None:
+    if key in WARN_DEDUP:
+        return
+    WARN_DEDUP.add(key)
+    print(f"[memory_writer] {msg}", file=sys.stderr)
+
+
+def episodes_path(sku, stem="", kind="owner", other="", root=None) -> Path | None:
+    """三类隔离：owner / pet:<other> / meeting；文件名只由校验过的键决定。"""
+    if not valid_sku(sku) or not valid_stem(stem):
+        return None
+    scope = scope_key(sku, stem)
+    if kind == "pet":
+        if not isinstance(other, str) or not SCOPE_RE.fullmatch(other):
+            return None
+        name = f"{scope}__pet__{other}.json"
+    elif kind == "meeting":
+        name = f"{scope}__meeting.json"
+    elif kind == "owner":
+        name = f"{scope}__owner.json"
+    else:
+        return None
+    return (Path(root) if root else default_root()) / name
+
+
+def raw_path(now=None, root=None) -> Path:
+    stamp = time.strftime("%Y-%m-%d", time.localtime(now))
+    return (Path(root) if root else default_root()) / ".raw" / f"{stamp}.jsonl"
+
+
+def pending_path(root=None) -> Path:
+    return (Path(root) if root else default_root()) / ".pending" / "pending.jsonl"
+
+
+def redact(text, limit: int = MAX_RAW) -> str:
+    """去掉 URL 与常见 key 形状；这是落盘前最后一道，不替代白名单。"""
+    value = str(text or "")
+    value = _URL_RE.sub("", value)
+    value = _KEY_RE.sub("", value)
+    return value.strip()[:limit]
+
+
+def _append_jsonl(path: Path, payload: dict) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        _warn(f"append:{path}", f"追加失败：{exc}")
+        return False
+    return True
+
+
+def append_raw(sku, stem="", peer="owner", user="", reply="",
+               now=None, root=None) -> bool:
+    """每轮 0 调用追加对方最后一句 + 自己最终回复；空内容不写。"""
+    scope = scope_key(sku, stem)
+    if not valid_sku(sku):
+        return False
+    user, reply = redact(user), redact(reply)
+    if not user and not reply:
+        return False
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%S",
+                                  time.localtime(now)),
+              "scope": scope, "peer": str(peer or "owner")[:80],
+              "user": user, "reply": reply}
+    return _append_jsonl(raw_path(now, root), record)
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+def raw_records(scope, root=None) -> list[dict]:
+    """按日期升序读该 scope 的全部原文记录。"""
+    folder = (Path(root) if root else default_root()) / ".raw"
+    try:
+        files = sorted(p for p in folder.iterdir() if p.suffix == ".jsonl")
+    except OSError:
+        return []
+    out: list[dict] = []
+    for path in files:
+        out.extend(item for item in _read_jsonl(path)
+                   if str(item.get("scope") or "") == str(scope))
+    return out
+
+
+def recent_raw(scope, limit: int, root=None) -> list[dict]:
+    try:
+        cap = max(1, int(limit))
+    except (TypeError, ValueError):
+        cap = 1
+    return raw_records(scope, root)[-cap:]
+
+
+def count_raw(scope, root=None) -> int:
+    return len(raw_records(scope, root))
+
+
+def _normalize_item(raw, now=None) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    text = redact(raw.get("text"), MAX_TEXT)
+    if not text:
+        return None
+    try:
+        importance = int(raw.get("importance") or 3)
+    except (TypeError, ValueError):
+        importance = 3
+    importance = max(1, min(MAX_IMPORTANCE, importance))
+    source = str(raw.get("source") or "observed")
+    if source not in SOURCES:
+        source = "observed"
+    entry = {"text": text,
+             "at": time.strftime("%Y-%m-%dT%H:%M:%S",
+                                 time.localtime(now)),
+             "importance": importance, "source": source, "active": True}
+    key = raw.get("key")
+    if isinstance(key, str) and key.strip():
+        entry["key"] = key.strip()[:40]
+    old = raw.get("supersedes")
+    if isinstance(old, str) and old.strip():
+        entry["supersedes"] = old.strip()[:MAX_TEXT]
+    if source == "inferred":
+        entry["unverified"] = True
+    return entry
+
+
+def parse_distilled(raw, now=None) -> list[dict]:
+    """严格解析蒸馏结果：JSON 数组，最多 4 条；非法整体抛 ValueError。"""
+    text = str(raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S)
+    try:
+        obj = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("蒸馏结果不是 JSON") from exc
+    if isinstance(obj, dict):
+        obj = obj.get("items")
+    if not isinstance(obj, list):
+        raise ValueError("蒸馏结果不是数组")
+    out = []
+    for item in obj[:MAX_DISTILL_ITEMS]:
+        entry = _normalize_item(item, now)
+        if entry:
+            out.append(entry)
+    return out
+
+
+def distill_prompt(records) -> str:
+    lines = [
+        "你是记忆整理器。把下面几轮对话蒸馏成最多 4 条长期记忆。",
+        "只保留持久事实、关系变化、明确承诺、冲突事件；丢弃情绪、寒暄、"
+        "一次性信息与聊天口水话。",
+        "只输出 JSON 数组；每项：",
+        '{"text":"一句话事实","importance":1-5,'
+        '"source":"user_explicit|observed|inferred","key":"可选主题键"}',
+        "同一主题用同一个 key；没有可记的就输出 []。",
+        "对话：",
+    ]
+    for item in records or []:
+        user = str(item.get("user") or "").strip()
+        reply = str(item.get("reply") or "").strip()
+        if user:
+            lines.append(f"对方：{user}")
+        if reply:
+            lines.append(f"自己：{reply}")
+    return "\n".join(lines)
+
+
+def distill_records(records, provider, now=None) -> list[dict]:
+    """调用注入的 provider；失败抛异常，由调用侧入 pending。"""
+    if not records:
+        return []
+    raw = provider(distill_prompt(records))
+    return parse_distilled(raw, now)
+
+
+def _bigrams(text: str) -> set[str]:
+    key = "".join(ch for ch in str(text or "")
+                  if not ch.isspace()
+                  and not unicodedata.category(ch).startswith("P"))
+    if len(key) < 2:
+        return {key} if key else set()
+    return {key[i:i + 2] for i in range(len(key) - 1)}
+
+
+def similarity(left: str, right: str) -> float:
+    a, b = _bigrams(left), _bigrams(right)
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _clean_entry(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    text = raw.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    entry = {"text": text.strip()[:MAX_TEXT],
+             "at": str(raw.get("at") or "")[:40]}
+    try:
+        importance = int(raw.get("importance") or 3)
+    except (TypeError, ValueError):
+        importance = 3
+    entry["importance"] = max(1, min(MAX_IMPORTANCE, importance))
+    source = str(raw.get("source") or "observed")
+    entry["source"] = source if source in SOURCES else "observed"
+    entry["active"] = raw.get("active") is not False
+    for key, limit in (("key", 40), ("supersedes", MAX_TEXT),
+                       ("superseded_by", MAX_TEXT)):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            entry[key] = value.strip()[:limit]
+    if entry["source"] == "inferred" or raw.get("unverified") is True:
+        entry["unverified"] = True
+        entry["source"] = "inferred"
+    return entry
+
+
+def load_episodes(sku, stem="", kind="owner", other="", root=None) -> list[dict]:
+    p = episodes_path(sku, stem, kind, other, root)
+    if p is None:
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        _warn(str(p), f"episodes 读取失败，按空处理：{exc}")
+        return []
+    items = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = [entry for entry in (_clean_entry(x) for x in items) if entry]
+    return out[:MAX_EPISODES]
+
+
+def save_episodes(sku, stem="", kind="owner", other="", entries=None,
+                  root=None) -> bool:
+    p = episodes_path(sku, stem, kind, other, root)
+    if p is None:
+        return False
+    kept = [e for e in (_clean_entry(x) for x in entries or []) if e]
+    kept = kept[-MAX_EPISODES:]
+    payload = {"spec": SPEC, "spec_version": SPEC_VERSION,
+               "scope": scope_key(sku, stem), "kind": kind,
+               "other": str(other or "")[:80], "entries": kept}
+    tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, p)
+    except OSError as exc:
+        _warn(f"write:{p}", f"episodes 写盘失败：{exc}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def merge_entries(entries, items) -> list[dict]:
+    """写入前去重 / supersede：旧版本保留，只把 ``active`` 置 False。"""
+    kept = [dict(e) for e in entries or [] if isinstance(e, dict)]
+    for item in items or []:
+        new = _clean_entry(item)
+        if new is None:
+            continue
+        duplicate = next(
+            (e for e in kept if e.get("active") is not False
+             and similarity(e.get("text", ""), new["text"]) >= DEDUP_RATIO),
+            None)
+        if duplicate is not None:
+            continue
+        key = new.get("key")
+        if key:
+            for old in kept:
+                if old.get("active") is False or old.get("key") != key:
+                    continue
+                old["active"] = False
+                old["superseded_by"] = new["text"]
+                new.setdefault("supersedes", old.get("text", ""))
+        kept.append(new)
+    return kept[-MAX_EPISODES:]
+
+
+def recall(entries, query, limit: int = 5, now=None, relation: int = 0) -> list[dict]:
+    """sim + recency + importance + relation − redundancy；inferred 不召回。"""
+    try:
+        cap = max(1, int(limit))
+    except (TypeError, ValueError):
+        cap = 5
+    moment = time.time() if now is None else float(now)
+    scored = []
+    for entry in entries or []:
+        if not isinstance(entry, dict) or entry.get("active") is False:
+            continue
+        if entry.get("source") == "inferred" or entry.get("unverified"):
+            continue
+        text = str(entry.get("text") or "")
+        if not text:
+            continue
+        sim = similarity(query, text)
+        try:
+            stamp = time.mktime(time.strptime(str(entry.get("at") or ""),
+                                              "%Y-%m-%dT%H:%M:%S"))
+            days = max(0.0, (moment - stamp) / 86400.0)
+        except (TypeError, ValueError, OverflowError):
+            days = 30.0
+        recency = 1.0 / (1.0 + days / 30.0)
+        importance = max(1, min(MAX_IMPORTANCE,
+                                int(entry.get("importance") or 3))) / 5.0
+        rel = max(0, min(5, int(relation or 0))) / 5.0
+        score = 0.5 * sim + 0.2 * recency + 0.2 * importance + 0.1 * rel
+        scored.append([score, entry])
+    picked: list[dict] = []
+    while scored and len(picked) < cap:
+        for row in scored:
+            if picked:
+                redundancy = max(similarity(row[1].get("text", ""),
+                                            p.get("text", "")) for p in picked)
+                row[0] -= 0.3 * redundancy
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        picked.append(scored.pop(0)[1])
+    return picked
+
+
+def enqueue_pending(scope, records, root=None) -> bool:
+    payload = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+               "scope": str(scope), "records": list(records or [])}
+    return _append_jsonl(pending_path(root), payload)
+
+
+def load_pending(scope=None, root=None) -> list[dict]:
+    items = _read_jsonl(pending_path(root))
+    if scope is None:
+        return items
+    return [x for x in items if str(x.get("scope") or "") == str(scope)]
+
+
+def rewrite_pending(remaining, root=None) -> bool:
+    p = pending_path(root)
+    if not remaining:
+        try:
+            p.unlink()
+        except (FileNotFoundError, OSError):
+            return True
+        return True
+    tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n"
+                               for x in remaining), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, p)
+    except OSError as exc:
+        _warn(f"pending:{p}", f"pending 写盘失败：{exc}")
+        return False
+    return True
+
+
+def retry_pending(sku, stem="", kind="owner", other="", provider=None,
+                  root=None, now=None) -> int:
+    """下轮补写：成功的移出队列，失败的保留。返回成功条数。"""
+    if provider is None:
+        return 0
+    scope = scope_key(sku, stem)
+    pending = load_pending(None, root)
+    remaining, written = [], 0
+    for item in pending:
+        if str(item.get("scope") or "") != scope:
+            remaining.append(item)
+            continue
+        try:
+            items = distill_records(item.get("records") or [], provider, now)
+        except Exception:              # noqa: BLE001 —— 失败继续留在队列
+            remaining.append(item)
+            continue
+        if not items:
+            continue
+        entries = load_episodes(sku, stem, kind, other, root)
+        save_episodes(sku, stem, kind, other, merge_entries(entries, items),
+                      root)
+        written += len(items)
+    rewrite_pending(remaining, root)
+    return written
+
+
+def maybe_distill(sku, stem="", kind="owner", other="", provider=None,
+                  every: int = DEFAULT_DISTILL_EVERY, root=None,
+                  now=None) -> int:
+    """到 N 轮才蒸馏；失败入 pending。返回本轮落盘条数。"""
+    scope = scope_key(sku, stem)
+    try:
+        cap = max(MIN_DISTILL_EVERY, min(MAX_DISTILL_EVERY, int(every)))
+    except (TypeError, ValueError):
+        cap = DEFAULT_DISTILL_EVERY
+    total = count_raw(scope, root)
+    written = 0
+    if total > 0 and total % cap == 0:
+        records = recent_raw(scope, cap, root)
+        try:
+            items = distill_records(records, provider, now) if provider else []
+        except Exception:              # noqa: BLE001 —— 入队下轮补写
+            enqueue_pending(scope, records, root)
+            return 0
+        if items:
+            entries = load_episodes(sku, stem, kind, other, root)
+            save_episodes(sku, stem, kind, other,
+                          merge_entries(entries, items), root)
+            written += len(items)
+    written += retry_pending(sku, stem, kind, other, provider, root, now)
+    return written
+
+
+def on_turn(cfg, sku, stem="", user="", reply="", peer="owner",
+            kind="owner", other="", provider=None, now=None,
+            root=None) -> int:
+    """单轮入口：开关关时零写盘、零调用。"""
+    if not auto_write_enabled(cfg):
+        return 0
+    append_raw(sku, stem, peer, user, reply, now, root)
+    if provider is None:
+        return 0
+    return maybe_distill(sku, stem, kind, other, provider,
+                         distill_every(cfg), root, now)
+
+
+def recall_for_prompt(cfg, sku, stem="", query="", kind="owner",
+                      other="", limit=5, relation=0, now=None,
+                      root=None) -> list[str]:
+    """把相关 episodes 召回成 prompt 短句；开关关时返回空列表。"""
+    if not auto_write_enabled(cfg):
+        return []
+    entries = load_episodes(sku, stem, kind, other, root)
+    picked = recall(entries, query, limit, now, relation)
+    return [str(item.get("text") or "") for item in picked
+            if item.get("text")]
+

@@ -614,7 +614,8 @@ class DiscussWorker(QThread):
                 cfg = self._agent_cfg(agent)
                 sys_msg = SYS_DISCUSS
                 block = persona_block(agent.get("sku") or "", cfg,
-                                      mode="task")
+                                      mode="task",
+                                      stem=str(agent.get("stem") or ""))
                 if block:
                     sys_msg = f"{SYS_DISCUSS}\n\n{block}"
                 try:
@@ -623,6 +624,7 @@ class DiscussWorker(QThread):
                             cfg, sys_msg,
                             [{"role": "user", "content": prompt}],
                             sku=agent.get("sku") or "",
+                            stem=str(agent.get("stem") or ""),
                             task=agent.get("task") or "chat",
                             cancel=self._cancel) if token)
                 except Exception as exc:     # noqa: BLE001 —— 及时报错给界面
@@ -631,7 +633,8 @@ class DiscussWorker(QThread):
                         "text": "", "error": True,
                         "error_msg": "已取消" if self._stop else str(exc)})
                     raise
-                text = guard_reply(text, agent.get("sku") or "", cfg).strip()
+                text = guard_reply(text, agent.get("sku") or "", cfg,
+                                   stem=str(agent.get("stem") or "")).strip()
                 self.reply.emit({
                     "round": round_no, "agent": agent["name"],
                     "text": text, "error": False, "error_msg": ""})

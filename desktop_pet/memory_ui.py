@@ -10,16 +10,26 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel,
                              QLineEdit, QListWidget, QListWidgetItem,
-                             QMessageBox, QPushButton, QVBoxLayout, QWidget)
+                             QMessageBox, QPushButton, QSpinBox, QTabWidget,
+                             QVBoxLayout, QWidget)
 
 try:
     from .memory_store import (clear_memory, delete_entries, list_skus,
                                load_memory, update_entry)
+    from .relation_store import (familiarity_of, hearts_of, load_relations,
+                                 relation_path, save_relations, set_hearts,
+                                 source_of, target_key)
+    from .memory_writer import load_episodes
 except ImportError:
     from memory_store import (clear_memory, delete_entries, list_skus,
                               load_memory, update_entry)
+    from relation_store import (familiarity_of, hearts_of, load_relations,
+                                relation_path, save_relations, set_hearts,
+                                source_of, target_key)
+    from memory_writer import load_episodes
 
 
 def _stamp(at: str) -> str:
@@ -83,7 +93,6 @@ class MemoryWindow(QWidget):
         self.ed_search.setClearButtonEnabled(True)
         self.ed_search.textChanged.connect(self._apply_filter)
         search.addWidget(self.ed_search, 1)
-        root.addLayout(search)
 
         self.list_items = QListWidget()
         self.list_items.setWordWrap(True)
@@ -91,7 +100,6 @@ class MemoryWindow(QWidget):
         self.list_items.setSelectionMode(
             QListWidget.SelectionMode.NoSelection)
         self.list_items.itemDoubleClicked.connect(lambda *_: self._edit_selected())
-        root.addWidget(self.list_items, 1)
 
         tools = QHBoxLayout()
         self.btn_all = QPushButton("全选 / 取消")
@@ -109,7 +117,44 @@ class MemoryWindow(QWidget):
         btn_clear.setObjectName("danger")
         btn_clear.clicked.connect(self._clear)
         tools.addWidget(btn_clear)
-        root.addLayout(tools)
+
+        self.tabs = QTabWidget()
+        memory_page = QWidget()
+        memory_lay = QVBoxLayout(memory_page)
+        memory_lay.setContentsMargins(0, 8, 0, 0)
+        memory_lay.addLayout(search)
+        memory_lay.addWidget(self.list_items, 1)
+        memory_lay.addLayout(tools)
+        self.tabs.addTab(memory_page, "记忆")
+
+        relation_page = QWidget()
+        rel_lay = QVBoxLayout(relation_page)
+        rel_lay.setContentsMargins(0, 8, 0, 0)
+        rel_lay.addWidget(QLabel(
+            "心数只读，由代码维护；只有手动校正会写 source: user_explicit。"))
+        self.list_rel = QListWidget()
+        self.list_rel.setWordWrap(True)
+        rel_lay.addWidget(self.list_rel, 1)
+        fix = QHBoxLayout()
+        fix.addWidget(QLabel("对主人"))
+        self.spin_hearts = QSpinBox()
+        self.spin_hearts.setRange(0, 5)
+        self.spin_hearts.setValue(2)
+        fix.addWidget(self.spin_hearts)
+        btn_fix = QPushButton("校正心数")
+        btn_fix.clicked.connect(self._fix_owner_hearts)
+        fix.addWidget(btn_fix)
+        fix.addStretch(1)
+        btn_rel_refresh = QPushButton("刷新")
+        btn_rel_refresh.clicked.connect(self._reload_relations)
+        fix.addWidget(btn_rel_refresh)
+        btn_edit_persona = QPushButton("编辑人设…")
+        btn_edit_persona.clicked.connect(self._edit_persona)
+        fix.addWidget(btn_edit_persona)
+        rel_lay.addLayout(fix)
+        self.tabs.addTab(relation_page, "关系")
+
+        root.addWidget(self.tabs, 1)
 
         self.status = QLabel("")
         self.status.setStyleSheet("color:#7b8798;")
@@ -165,6 +210,79 @@ class MemoryWindow(QWidget):
         sku = self._current_key()
         self._entries = load_memory(sku) if sku else []
         self._apply_filter()
+        self._reload_relations()
+
+    @staticmethod
+    def _split_key(key: str) -> tuple[str, str]:
+        """``<sku>--<stem>`` → (sku, stem)；没有 stem 时返回空串。"""
+        text = str(key or "")
+        if "--" in text:
+            sku, stem = text.split("--", 1)
+            return sku, stem
+        return text, ""
+
+    def _reload_relations(self):
+        key = self._current_key()
+        self.list_rel.clear()
+        if not key:
+            return
+        sku, stem = self._split_key(key)
+        data = load_relations(sku, stem)
+        if relation_path(sku, stem) is None:
+            return
+        for target, value in sorted((data.get("hearts") or {}).items()):
+            source = source_of(data, target)
+            fam = familiarity_of(data, target)
+            mutual = ""
+            if target != "owner" and "::" in str(target):
+                tsku, tstem = str(target).split("::", 1)
+                other = load_relations(tsku, tstem)
+                mutual = (f" · 对方对我 "
+                          f"{hearts_of(other, target_key(sku, stem))} 心")
+            item = QListWidgetItem(
+                f"对 {target}：{value} 心 · 熟悉度 {fam} · "
+                f"source: {source}{mutual}")
+            if source == "user_explicit":
+                item.setForeground(QColor("#2f7d4f"))
+            self.list_rel.addItem(item)
+        known = data.get("known_lore") or []
+        if known:
+            hint = QListWidgetItem(
+                f"已知对方故事 {len(known)} 条（只代表「知道」，不会自动进 prompt）")
+            hint.setForeground(QColor("#7b8798"))
+            self.list_rel.addItem(hint)
+        for entry in load_episodes(sku, stem)[-8:]:
+            item = QListWidgetItem(
+                f"[{entry.get('source')}] {entry.get('text')}")
+            if entry.get("unverified"):
+                item.setForeground(QColor("#9aa3ad"))     # inferred 灰显
+            self.list_rel.addItem(item)
+        self.spin_hearts.setValue(hearts_of(data, "owner"))
+
+    def _fix_owner_hearts(self):
+        key = self._current_key()
+        if not key:
+            return
+        sku, stem = self._split_key(key)
+        data = load_relations(sku, stem)
+        if not set_hearts(data, "owner", int(self.spin_hearts.value()),
+                          "user_explicit"):
+            return
+        save_relations(data)
+        self._reload_relations()
+
+    def _edit_persona(self):
+        key = self._current_key()
+        if not key:
+            return
+        sku, stem = self._split_key(key)
+        try:
+            from .persona_editor_ui import PersonaEditorDialog
+        except ImportError:
+            from persona_editor_ui import PersonaEditorDialog
+        dialog = PersonaEditorDialog(self, sku, stem)
+        if dialog.exec():
+            self._reload_relations()
 
     def _apply_filter(self):
         sku = self._current_key()

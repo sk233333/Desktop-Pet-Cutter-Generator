@@ -22,6 +22,11 @@ try:
     from .chat_history_store import append_turn, pet_key
     from .chat_provider import SEARCH_TOOL, complete_once, stream_chat
     from .persona_card import guard_reply, persona_block
+    from .persona_context import context_blocks
+    from .relation_store import (apply_familiarity, ensure_relations,
+                                 hearts_of, load_relations,
+                                 relation_enabled, save_relations)
+    from . import memory_writer
     from .usage_meter import record_usage
     from . import web_search as web_search_mod
 except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
@@ -31,6 +36,11 @@ except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
     from chat_history_store import append_turn, pet_key
     from chat_provider import SEARCH_TOOL, complete_once, stream_chat
     from persona_card import guard_reply, persona_block
+    from persona_context import context_blocks
+    from relation_store import (apply_familiarity, ensure_relations,
+                                hearts_of, load_relations,
+                                relation_enabled, save_relations)
+    import memory_writer
     from usage_meter import record_usage
     import web_search as web_search_mod
 
@@ -220,29 +230,77 @@ class ChatWorker(QThread):
                                  str(reply.get("text") or "")):
             print(f"[usage] {line}", file=sys.stderr)
         self._save_turn(reply)
+        self._after_turn(reply)
         limit = max(bubble_chars(self.cfg), min(400, len(text)))
         self.done.emit(clamp(reply, self.allowed, limit))
 
     def _save_turn(self, reply: dict):
         """把本轮问答写到本地聊天记录；键为空 / 写盘失败都静默跳过。"""
-        user = ""
-        for m in reversed(self.messages):
-            if isinstance(m, dict) and m.get("role") == "user":
-                content = str(m.get("content") or "").strip()
-                if content and content != "继续下一步":
-                    user = content
-                    break
+        user = self._last_user()
         # 只用模块级导入（文件顶部已做包内 / 平铺两种回退）；这里再写
         # 相对导入会让 launch.py 的平铺运行在落盘前抛 ImportError，气泡
         # 停在半截、聊天记录也写不进去。
         append_turn(pet_key(self.sku, self.stem), user,
                     str(reply.get("text") or ""))
 
+    def _last_user(self) -> str:
+        """最后一条真人输入；跳过循环续跑用的占位句。"""
+        for m in reversed(self.messages):
+            if isinstance(m, dict) and m.get("role") == "user":
+                content = str(m.get("content") or "").strip()
+                if content and content != "继续下一步":
+                    return content
+        return ""
+
+    def _distill(self, prompt: str) -> str:
+        """复用已启用的会话链路；不新开 host / key。"""
+        result = complete_once(
+            self.cfg, "你是记忆整理器，只输出严格 JSON。",
+            [{"role": "user", "content": prompt}],
+            sku=self.sku, stem=self.stem)
+        return str((result or {}).get("content") or "")
+
+    def _after_turn(self, reply: dict):
+        """v0.5.0 写回与关系事件；任一开关关时零副作用。"""
+        user = self._last_user()
+        text = str(reply.get("text") or "")
+        try:
+            if relation_enabled(self.cfg):
+                data = ensure_relations(self.sku, self.stem)
+                if apply_familiarity(data, "owner", 1):
+                    save_relations(data)
+        except Exception:              # noqa: BLE001 —— 关系失败不影响气泡
+            pass
+        try:
+            memory_writer.on_turn(
+                self.cfg, self.sku, self.stem, user, text,
+                provider=self._distill if memory_writer.auto_write_enabled(
+                    self.cfg) else None)
+        except Exception:              # noqa: BLE001 —— 记忆失败不影响气泡
+            pass
+
     def run(self):
         self._sources = []
+        user_text = self._last_user()
+        rel_block, lore_block = context_blocks(
+            self.cfg, self.sku, self.stem, user_text)
+        memories = list(self.memories or [])
+        if memory_writer.auto_write_enabled(self.cfg):
+            try:
+                hearts = 0
+                if relation_enabled(self.cfg):
+                    hearts = hearts_of(
+                        load_relations(self.sku, self.stem), "owner")
+                extra = memory_writer.recall_for_prompt(
+                    self.cfg, self.sku, self.stem, user_text,
+                    relation=hearts)
+                memories.extend(x for x in extra if x not in memories)
+            except Exception:          # noqa: BLE001 —— 召回失败按无记忆
+                pass
         sys_msg = build_system_prompt(
-            self.persona, self.allowed, self.memories,
-            persona_block=persona_block(self.sku, self.cfg))
+            self.persona, self.allowed, memories,
+            persona_block=persona_block(self.sku, self.cfg, stem=self.stem),
+            relation_block=rel_block, lore_block=lore_block)
         mode = web_search_mod.mode_for_pet(self.cfg, self.sku, self.stem)
         messages = self.messages
         prefetched = ""
@@ -357,7 +415,8 @@ class ChatWorker(QThread):
                 reply = {"text": prefetched.strip(), "emotion": "normal",
                          "action": "none"}
             reply["text"] = guard_reply(
-                str(reply.get("text") or ""), self.sku, self.cfg)
+                str(reply.get("text") or ""), self.sku, self.cfg,
+                stem=self.stem)
             self._deliver(sys_msg, messages, reply)
             return
         attempts = retry_attempts(self.cfg)
@@ -378,7 +437,8 @@ class ChatWorker(QThread):
                 if reply is None:
                     raise ValueError("回复不是合法 JSON")
                 reply["text"] = guard_reply(
-                    str(reply.get("text") or ""), self.sku, self.cfg)
+                    str(reply.get("text") or ""), self.sku, self.cfg,
+                    stem=self.stem)
                 self._deliver(sys_msg, messages, reply)
                 return
             except _Interrupted:
@@ -437,7 +497,8 @@ class ChatWorker(QThread):
             self.failed.emit("模型没有返回正文")
             return
         self._deliver(sys_msg, self.messages, {
-            "text": guard_reply(result.text, self.sku, self.cfg),
+            "text": guard_reply(result.text, self.sku, self.cfg,
+                                stem=self.stem),
             "emotion": result.emotion,
             "action": result.action,
             "mood_hint": result.mood_hint,

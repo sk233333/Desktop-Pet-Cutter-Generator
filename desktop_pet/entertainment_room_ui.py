@@ -27,14 +27,22 @@ try:
     from . import entertainment_policy as policy
     from . import tts_adapter, voice_card
     from .chat_contract import clamp_max_tokens, load_agent_config
-    from .chat_provider import (CancelToken, search_host_supported,
-                                stream_chat)
+    from .chat_provider import (CancelToken, complete_once,
+                                search_host_supported, stream_chat)
     from .token_limit_ui import TokenLimitPicker
     from .meeting import role_config
     from .meeting_history_store import (build_session, load_sessions,
                                         save_session)
     from .multi_agent_runtime import discuss, now_line
     from .persona_card import guard_reply, load_persona
+    from .persona_context import (context_blocks, mutual_exposure_block)
+    from . import memory_writer
+    from .relation_store import (apply_conflict, apply_familiarity,
+                                 conflict_signal, ensure_relations,
+                                 hearts_of, load_relations, note_calm,
+                                 relation_enabled, save_relations,
+                                 set_hearts, target_key, unlock_lore)
+    from .persona_lore import load_lore
     from .playback_gate import (PlaybackGate, clear_active, set_active)
     from .usage_meter import record_usage
 except ImportError:  # 平铺 sys.path
@@ -42,7 +50,7 @@ except ImportError:  # 平铺 sys.path
     import tts_adapter
     import voice_card
     from chat_contract import clamp_max_tokens, load_agent_config
-    from chat_provider import (CancelToken, search_host_supported,
+    from chat_provider import (CancelToken, complete_once, search_host_supported,
                                stream_chat)
     from token_limit_ui import TokenLimitPicker
     from meeting import role_config
@@ -50,6 +58,14 @@ except ImportError:  # 平铺 sys.path
                                        save_session)
     from multi_agent_runtime import discuss, now_line
     from persona_card import guard_reply, load_persona
+    from persona_context import context_blocks, mutual_exposure_block
+    import memory_writer
+    from relation_store import (apply_conflict, apply_familiarity,
+                                conflict_signal, ensure_relations,
+                                hearts_of, load_relations, note_calm,
+                                relation_enabled, save_relations,
+                                set_hearts, target_key, unlock_lore)
+    from persona_lore import load_lore
     from playback_gate import PlaybackGate, clear_active, set_active
     from usage_meter import record_usage
 
@@ -420,6 +436,96 @@ class EntertainmentWorker(QThread):
         self._stop = False
         self._cancel = CancelToken()
         self._index = 0
+        self._last_agent: dict | None = None
+        self._session_id = f"ent-{id(self)}-{self.start_round}"
+
+    def _agent_id(self, agent: dict | None) -> tuple[str, str]:
+        if not isinstance(agent, dict):
+            return "", ""
+        return (str(agent.get("sku") or ""), str(agent.get("stem") or ""))
+
+    def _relation_turn(self, agent: dict, previous: dict | None,
+                       text: str) -> None:
+        """每轮结束的纯代码关系事件；不调用模型打分。"""
+        cfg = agent["cfg"]
+        if not relation_enabled(cfg):
+            return
+        sku, stem = self._agent_id(agent)
+        if not sku:
+            return
+        target = self._agent_id(previous) if previous else ("", "")
+        tkey = target_key(*target) if target[0] else "owner"
+        data = ensure_relations(sku, stem, [target] if target[0] else ())
+        changed = False
+        if target[0] and conflict_signal(text):
+            for left, right in ((agent, previous), (previous, agent)):
+                lsku, lstem = self._agent_id(left)
+                if not lsku:
+                    continue
+                other = load_relations(lsku, lstem)
+                if apply_conflict(other, target_key(*self._agent_id(right)),
+                                  self._session_id):
+                    save_relations(other)
+            return
+        if apply_familiarity(data, tkey, 1):
+            changed = True
+        if target[0] and note_calm(data, tkey, self._session_id, need=3):
+            changed = True
+        if target[0]:
+            familiarity = (data.get("familiarity") or {}).get(tkey)
+            familiarity = familiarity if isinstance(familiarity, int) else 0
+            hearts = hearts_of(data, tkey)
+            for entry in load_lore(*target):
+                if entry.get("source") == "inferred":
+                    continue
+                if hearts < int(entry.get("min_hearts") or 0):
+                    continue
+                if familiarity < int(entry.get("min_familiarity") or 0):
+                    continue
+                if unlock_lore(data, entry.get("id")):
+                    changed = True
+                    break
+        if changed:
+            save_relations(data)
+
+    def _distill(self, agent: dict, prompt: str) -> str:
+        cfg = self._agent_cfg(agent)
+        result = complete_once(
+            cfg, "你是记忆整理器，只输出严格 JSON。",
+            [{"role": "user", "content": prompt}],
+            sku=str(agent.get("sku") or ""),
+            stem=str(agent.get("stem") or ""))
+        return str((result or {}).get("content") or "")
+
+    def _memory_turn(self, agent: dict, previous: dict | None,
+                     user: str, text: str) -> None:
+        cfg = agent["cfg"]
+        if not memory_writer.auto_write_enabled(cfg):
+            return
+        target = self._agent_id(previous)
+        peer = target_key(*target) if target[0] else "owner"
+        try:
+            memory_writer.on_turn(
+                cfg, str(agent.get("sku") or ""),
+                str(agent.get("stem") or ""), user, text, peer=peer,
+                kind="meeting", provider=lambda prompt: self._distill(
+                    agent, prompt))
+        except Exception:              # noqa: BLE001 —— 记忆失败不影响发言
+            pass
+
+    def _ensure_pool(self) -> None:
+        """新桌宠入池：对 owner 与本次所有席位双侧各置 2。"""
+        if not self.agents:
+            return
+        if not relation_enabled(self.agents[0].get("cfg") or {}):
+            return
+        peers = [self._agent_id(a) for a in self.agents]
+        for agent in self.agents:
+            sku, stem = self._agent_id(agent)
+            if not sku:
+                continue
+            others = [p for p in peers if p != (sku, stem) and p[0]]
+            ensure_relations(sku, stem, others)
 
     def _agent_cfg(self, agent: dict) -> dict:
         """按本次设置补 token 上限；支持服务端联网的接口顺带打开搜索字段。"""
@@ -517,7 +623,9 @@ class EntertainmentWorker(QThread):
         cfg = host["cfg"]
         try:
             text = "".join(chunk for chunk in stream_chat(
-                cfg, policy.system_prompt(str(host.get("sku") or ""), cfg),
+                cfg, policy.system_prompt(
+                    str(host.get("sku") or ""), cfg,
+                    stem=str(host.get("stem") or "")),
                 [{"role": "user", "content": "\n".join(lines)}],
                 sku=str(host.get("sku") or ""),
                 stem=str(host.get("stem") or ""),
@@ -534,6 +642,7 @@ class EntertainmentWorker(QThread):
 
     def run(self):
         try:
+            self._ensure_pool()
             if self.web_search and self.agents:
                 try:
                     from . import web_search as ws
@@ -556,20 +665,35 @@ class EntertainmentWorker(QThread):
                 self.step.emit(seat_no, agent["name"])
                 cfg = self._agent_cfg(agent)
                 sku = str(agent.get("sku") or "")
-                sys_msg = policy.system_prompt(sku, cfg)
+                stem = str(agent.get("stem") or "")
+                previous = self._last_agent
+                self._last_agent = agent
+                rel_block, lore_block = context_blocks(
+                    cfg, sku, stem, prompt)
+                if previous is not None:
+                    exposure = mutual_exposure_block(
+                        cfg, self._agent_id(agent),
+                        self._agent_id(previous))
+                    if exposure:
+                        prompt = f"{exposure}\n\n{prompt}"
+                sys_msg = policy.system_prompt(
+                    sku, cfg, stem=stem, relation_block=rel_block,
+                    lore_block=lore_block)
                 text = "".join(
                     token for token in stream_chat(
                         cfg, sys_msg,
                         [{"role": "user", "content": prompt}],
-                        sku=sku, stem=str(agent.get("stem") or ""),
+                        sku=sku, stem=stem,
                         task=agent.get("task") or "chat",
                         cancel=self._cancel) if token)
                 text = policy.sanitize_reply(
-                    guard_reply(text, sku, cfg))
+                    guard_reply(text, sku, cfg, stem=stem))
                 if self._stop:
                     raise RuntimeError("已取消")
                 if not text:
                     raise RuntimeError("发言为空")
+                self._relation_turn(agent, previous, text)
+                self._memory_turn(agent, previous, prompt, text)
                 record_usage(cfg, "entertainment", prompt, text)
                 playback = self._play_serial(agent, text)
                 if self._stop:
@@ -1104,6 +1228,11 @@ class EntertainmentRoomDialog(QDialog):
         act_up = menu.addAction("音量 +10%")
         act_down = menu.addAction("音量 −10%")
         act_try = menu.addAction("试听一句")
+        act_att = act_med = None
+        if relation_enabled(self.cfg):
+            menu.addSeparator()
+            act_att = menu.addAction("对 TA 的态度（只读）…")
+            act_med = menu.addAction("调解：对 TA +1 心")
         api = None
         if not guest:
             api = menu.addMenu("接口 / 模型")
@@ -1150,6 +1279,47 @@ class EntertainmentRoomDialog(QDialog):
             self._adjust_volume(seat, -0.1)
         elif chosen is act_try:
             self._preview_seat(seat)
+        elif act_att is not None and chosen is act_att:
+            self._show_attitude(index)
+        elif act_med is not None and chosen is act_med:
+            self._mediate(index)
+
+    def _neighbor(self, index: int) -> dict | None:
+        for offset in (-1, 1):
+            pos = index + offset
+            if 0 <= pos < len(self._seats):
+                return self._seats[pos]
+        return None
+
+    def _show_attitude(self, index: int):
+        seat = self._seats[index]
+        other = self._neighbor(index)
+        sku, stem = str(seat.get("sku") or ""), str(seat.get("stem") or "")
+        data = load_relations(sku, stem)
+        lines = [f"{_seat_name(seat.get('cfg') or {}, sku)} 的关系："]
+        for target, value in sorted((data.get("hearts") or {}).items()):
+            lines.append(f"· 对 {target}：{value} 心")
+        if other is not None:
+            key = target_key(str(other.get("sku") or ""),
+                             str(other.get("stem") or ""))
+            lines.append(f"\n当前调解对象：{other.get('name')}（{key}）")
+        lines.append("\n心数只读；改心只能靠讨论里的冲突 / 回升或手动调解。")
+        QMessageBox.information(self, "对 TA 的态度", "\n".join(lines))
+
+    def _mediate(self, index: int):
+        seat, other = self._seats[index], self._neighbor(index)
+        if other is None:
+            self.status.setText("没有可调解的邻座。")
+            return
+        sku, stem = str(seat.get("sku") or ""), str(seat.get("stem") or "")
+        key = target_key(str(other.get("sku") or ""),
+                         str(other.get("stem") or ""))
+        data = load_relations(sku, stem)
+        value = min(5, hearts_of(data, key) + 1)
+        set_hearts(data, key, value, "user_explicit")
+        save_relations(data)
+        self.status.setText(
+            f"已调解：{seat.get('name')} 对 {other.get('name')} 现在是 {value} 心。")
 
     def _edit_voice(self, sku: str, stem: str = "", seat: dict | None = None):
         try:
@@ -1612,6 +1782,17 @@ class EntertainmentRoomDialog(QDialog):
         max_round = max([int(r.get("round") or 0) for r in rows
                          if isinstance(r, dict)] + [1])
         try:
+            relation_rows = []
+            for seat in seats:
+                data = load_relations(str(seat.get("sku") or ""),
+                                      str(seat.get("stem") or ""))
+                sources = data.get("sources") or {}
+                targets = [{"target": key, "hearts": value,
+                            "source": sources.get(key, "code")}
+                           for key, value in (data.get("hearts") or {}).items()
+                           if isinstance(value, int)]
+                relation_rows.append({"name": seat.get("name") or "",
+                                      "targets": targets})
             session = build_session(
                 result, question=question,
                 participants=[{"name": s["name"], "sku": s["sku"],
@@ -1620,7 +1801,7 @@ class EntertainmentRoomDialog(QDialog):
                               for s in seats],
                 host="", mode="rounds", rounds=max_round,
                 meeting_type="entertainment", voice=voice,
-                scene=self._scene_id)
+                scene=self._scene_id, relations=relation_rows)
             save_session(session, meeting_type="entertainment")
         except Exception:              # noqa: BLE001 —— 历史失败不影响会话
             pass

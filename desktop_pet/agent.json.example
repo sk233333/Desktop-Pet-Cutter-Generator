@@ -110,6 +110,16 @@
   "persona": {
     "enabled": false
   },
+  "persona_v5": {
+    "enabled": false
+  },
+  "memory_autowrite": {
+    "enabled": false,
+    "distill_every": 5
+  },
+  "relation": {
+    "enabled": false
+  },
   "web_search": {
     "provider": "bocha",
     "endpoint": "<由用户按搜索服务方文档填写>",

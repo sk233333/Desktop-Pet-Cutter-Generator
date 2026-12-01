@@ -133,6 +133,32 @@ def _clean_review(review, *, confirmed_ok=True) -> dict:
     }
 
 
+def _clean_relations(items) -> list[dict]:
+    """关系附录白名单：名字 + 对谁几心 + 来源；不存内部冷却。"""
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items[:12]:
+        if not isinstance(item, dict):
+            continue
+        name = _clean(item.get("name"), 80)
+        targets = []
+        for target in (item.get("targets") or [])[:16]:
+            if not isinstance(target, dict):
+                continue
+            key = _clean(target.get("target"), 80)
+            hearts = target.get("hearts")
+            if not key or type(hearts) is not int or not 0 <= hearts <= 5:
+                continue
+            entry = {"target": key, "hearts": hearts,
+                     "source": "user_explicit"
+                     if target.get("source") == "user_explicit" else "code"}
+            targets.append(entry)
+        if name or targets:
+            out.append({"name": name, "targets": targets})
+    return out
+
+
 def _clean_session(item, *, meeting_type="pet") -> dict | None:
     if not isinstance(item, dict):
         return None
@@ -158,7 +184,8 @@ def _clean_session(item, *, meeting_type="pet") -> dict | None:
                  and review.get("ready_for_human_review") is True and not stopped}
     elif meeting_type == "entertainment":
         extra = {"voice": item.get("voice") is True,
-                 "scene": str(item.get("scene") or "")[:32]}
+                 "scene": str(item.get("scene") or "")[:32],
+                 "relations": _clean_relations(item.get("relations"))}
     return {
         **extra,
         "id": session_id,
@@ -313,6 +340,22 @@ def session_markdown(session) -> str:
     summary = str(session.get("host_summary") or "").strip()
     if summary:
         lines.extend(["## 主持人总结", "", summary])
+    relations = session.get("relations") or []
+    if relations:
+        lines.extend(["", "## 关系附录", ""])
+        for seat in relations:
+            if not isinstance(seat, dict):
+                continue
+            name = str(seat.get("name") or "桌宠")
+            targets = [t for t in seat.get("targets") or []
+                       if isinstance(t, dict)]
+            if not targets:
+                continue
+            detail = "；".join(
+                f"{t.get('target')} {int(t.get('hearts') or 0)} 心"
+                + ("（手动）" if t.get("source") == "user_explicit" else "")
+                for t in targets)
+            lines.append(f"- **{name}**：{detail}")
     return "\n".join(lines).strip() + "\n"
 
 
@@ -321,7 +364,7 @@ def build_session(result, *, question: str, participants, host: str = "",
                   session_id: str = "", now=None, meeting_type="pet",
                   anonymous: bool = False, review=None,
                   confirmed: bool = False, voice: bool = False,
-                  scene: str = "") -> dict:
+                  scene: str = "", relations=None) -> dict:
     """把一次讨论结果整理成可落盘的会话（沿用 session_id 表示“继续”）。"""
     now = time.time() if now is None else now
     data = result if isinstance(result, dict) else {}
@@ -330,7 +373,8 @@ def build_session(result, *, question: str, participants, host: str = "",
         extra = {"anonymous": anonymous is True, "review": review,
                  "confirmed": confirmed is True}
     elif meeting_type == "entertainment":
-        extra = {"voice": voice is True, "scene": str(scene or "")[:32]}
+        extra = {"voice": voice is True, "scene": str(scene or "")[:32],
+                 "relations": _clean_relations(relations)}
     return {
         **extra,
         "id": _clean(session_id, 64),

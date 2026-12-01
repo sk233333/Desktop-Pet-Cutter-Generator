@@ -75,11 +75,14 @@ def _now_line(now=None) -> str:
 
 
 def build_system_prompt(persona: dict, allowed: dict, memories=None,
-                        now=None, persona_block: str = "") -> str:
+                        now=None, persona_block: str = "",
+                        relation_block: str = "", lore_block: str = "") -> str:
     """按运行时词表拼 system prompt；词表为空时只留 normal / none。
 
     `persona_block` 是用户自备的只读人设卡（见 persona_card.py），
-    只拼进这一段；为空时 prompt 与原来完全一致。
+    `relation_block` / `lore_block` 是 v0.5.0 的心数纯值与故事命中段。
+    三段都为空时 prompt 与 v0.4.0 完全一致；固定顺序为
+    persona → relation → lore → 当前时间。
     """
     p = persona if isinstance(persona, dict) else {}
     name = str(p.get("name") or "桌宠")
@@ -87,6 +90,11 @@ def build_system_prompt(persona: dict, allowed: dict, memories=None,
     style = str(p.get("style") or "一句口语，不超过 30 字")
     card_block = str(persona_block or "").strip()
     card_block = f"\n{card_block}\n" if card_block else ""
+    extra_block = ""
+    for block in (relation_block, lore_block):
+        text = str(block or "").strip()
+        if text:
+            extra_block += f"\n{text}\n"
     emos = [str(x) for x in (allowed or {}).get("emotion") or []]
     acts = [str(x) for x in (allowed or {}).get("action") or []]
     if "normal" not in emos:
@@ -103,6 +111,7 @@ def build_system_prompt(persona: dict, allowed: dict, memories=None,
         f"你是{name}。{persona_text}\n"
         f"说话风格：{style}\n"
         f"{card_block}"
+        f"{extra_block}"
         f"当前时间：{_now_line(now)}\n"
         f"{memory_block}"
         "\n"
@@ -335,7 +344,8 @@ def load_agent_config(path=None) -> dict:
     cfg = {"chat": dict(_DEFAULT_CHAT), "provider": "", "profiles": {},
            "skus": {}, "agent": {}, "voice": {}, "cloud": {},
            "multi_agent": {}, "weights": {}, "routing": {}, "mcp": {},
-           "persona": {}, "web_search": {}, "entertainment": {}}
+           "persona": {}, "web_search": {}, "entertainment": {},
+           "persona_v5": {}, "memory_autowrite": {}, "relation": {}}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -354,7 +364,8 @@ def load_agent_config(path=None) -> dict:
             cfg[key] = data[key]
     for key in ("profiles", "skus", "agent", "voice", "cloud",
                 "multi_agent", "weights", "routing", "mcp", "persona",
-                "web_search", "entertainment"):
+                "web_search", "entertainment", "persona_v5",
+                "memory_autowrite", "relation"):
         if isinstance(data.get(key), dict):
             cfg[key] = data[key]
     return cfg

@@ -86,12 +86,18 @@ def stop_reason(rounds_done: int, max_rounds: int,
     return ""
 
 
-def system_prompt(sku: str, cfg, base: str = "") -> str:
-    """娱乐模式 system prompt：基础段 + 口语规则 + 强注入的 ``[persona]``。"""
+def system_prompt(sku: str, cfg, base: str = "", stem: str = "",
+                  relation_block: str = "", lore_block: str = "") -> str:
+    """娱乐模式 system prompt：基础段 + 口语规则 + persona / relation / lore。"""
     parts = [str(base or SYS_ENTERTAINMENT).strip(), ORAL_RULES]
-    block = persona_block(sku, cfg, mode=persona_mode(MODE_ENTERTAINMENT))
+    block = persona_block(sku, cfg, mode=persona_mode(MODE_ENTERTAINMENT),
+                          stem=stem)
     if block:
         parts.append(block)
+    for extra in (relation_block, lore_block):
+        text = str(extra or "").strip()
+        if text:
+            parts.append(text)
     return "\n\n".join(part for part in parts if part)
 
 
