@@ -31,10 +31,10 @@ import numpy as np
 from PIL import Image
 
 from PyQt6.QtCore import (QEvent, QEventLoop, QLineF, QPointF, QRectF, QSize,
-                          Qt, QThread, QTimer, pyqtSignal)
-from PyQt6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QLinearGradient,
-                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
-                         QTextCursor)
+                          QSettings, Qt, QThread, QTimer, pyqtSignal)
+from PyQt6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QKeySequence,
+                         QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                         QPolygonF, QShortcut, QTextCursor)
 from PyQt6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication,
                              QCheckBox,
                              QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
@@ -63,6 +63,8 @@ from anim import PetAsset  # noqa: E402
 from expr_state import ExprState  # noqa: E402
 from manifest_io import SWAY_RANGES, read_manifest  # noqa: E402
 from pet_window import PetPack, PetWindow, prefer_xcb  # noqa: E402
+import theme  # noqa: E402
+import ui_kit  # noqa: E402
 
 SKIP = object()
 
@@ -2570,6 +2572,20 @@ class ImageCanvas(QGraphicsView):
         self._ftimer.timeout.connect(self._next_pet_frame)
         # 画布底色：淡天空蓝 + 稀疏彩色小圆点，桌宠居中时四周柔和又不单调
         self.setBackgroundBrush(QBrush(cute_dot_tile()))
+        # 空状态：没选图时给一个看得懂的入口
+        self.empty_hint = QLabel(
+            "<div style='font-size:16px;font-weight:700;color:#3e4a5c'>"
+            "把白底图拖到这里</div>"
+            "<div style='color:#8d99a8;margin-top:6px'>"
+            "或点左上角「选择图片」开始</div>",
+            self.viewport())
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.empty_hint.setStyleSheet(
+            "background: rgba(255,255,255,215);"
+            "border: 2px dashed #cfe3f5; border-radius: 18px; padding: 18px;")
+        self.empty_hint.show()
 
     # ---------- 选区高亮 ----------
     def show_highlight(self, mask: np.ndarray | None):
@@ -2633,6 +2649,8 @@ class ImageCanvas(QGraphicsView):
         self.mode = "view"
         self._base_pixmap = QPixmap.fromImage(qimage(rgb))
         self._scene.clear()
+        if hasattr(self, "empty_hint"):
+            self.empty_hint.hide()
         self._overlays = []
         self.pix_item = self._scene.addPixmap(self._base_pixmap)
         h, w = rgb.shape[:2]
@@ -3214,6 +3232,10 @@ class ImageCanvas(QGraphicsView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if getattr(self, "empty_hint", None) is not None:
+            r = self.viewport().rect().adjusted(28, 28, -28, -28)
+            if r.width() > 60 and r.height() > 40:
+                self.empty_hint.setGeometry(r)
         # 只有还没手动缩放时才重新居中；否则放大后滚动条一出现就被拽回适应大小
         if self.mode == "pet" and self._auto_fit:
             self._center_pet()
@@ -4688,7 +4710,7 @@ class PetTrashWindow(QWidget):
 class LaunchUI(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("")
+        self.setWindowTitle("图片转桌宠")
         scr = QApplication.primaryScreen()
         if scr:
             g = scr.availableGeometry()
@@ -4697,6 +4719,15 @@ class LaunchUI(QWidget):
         else:
             self.resize(1280, 860)
         self.setMinimumSize(860, 540)
+        self.setAcceptDrops(True)
+        self._settings = QSettings("DesktopPet", "Cutter")
+        geo = self._settings.value("ui/geometry")
+        if geo is not None:
+            try:
+                self.restoreGeometry(geo)
+            except TypeError:
+                pass
+        self._last_dir = str(self._settings.value("ui/last_dir") or "")
         self._running = False
         self._image_path: str = ""
         self._out_dir: Path | None = None
@@ -4737,16 +4768,23 @@ class LaunchUI(QWidget):
         f.setBold(True)
         self.step_label.setFont(f)
         self.step_label.setStyleSheet("color:#3e4a5c;")
-        self.hint_label = QLabel(
+        self.hint_label = QLabel("选一张白底图，框住主体，就能生成桌宠。眼睛和头发可以跳过。")
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setStyleSheet("color:#8d99a8;")
+        self.hint_label.setToolTip(
             "选择图片后点「开始处理」：框取手办并抠图。左边是框选出来的内容、"
             "右边是白底预览；每一步上方都有按钮（确认 / 撤销 / 重来 / 跳过 / 取消）。"
             "抠完手办会按本来大小停在画布中间：眼睛跟着鼠标看、按时间轴眨眼、发缕和衣摆随风飘，"
             "并左右轻摇；点左侧竖条「眼睛」「摆动」只暂停摇摆，方便标注。")
-        self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet("color:#8d99a8;")
+        self._step_bar = ui_kit.StepBar()
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addWidget(self.step_label, 1)
+        self.btn_help = ui_kit.GhostButton("?")
+        self.btn_help.setFixedSize(34, 34)
+        self.btn_help.setToolTip("三步说明与快捷键（F1）")
+        self.btn_help.clicked.connect(self._show_help)
+        head.addWidget(self.btn_help, 0, Qt.AlignmentFlag.AlignTop)
         # 输出参数收进齿轮：主界面只留步骤和预览
         self.btn_ai_model = AIModelButton()
         self.btn_ai_model.clicked.connect(self._open_ai_panel)
@@ -4756,6 +4794,9 @@ class LaunchUI(QWidget):
         head.addWidget(self.btn_settings, 0, Qt.AlignmentFlag.AlignTop)
         left.addLayout(head)
         left.addWidget(self.hint_label)
+        left.addWidget(self._step_bar)
+        self._help_shortcut = QShortcut(QKeySequence("F1"), self)
+        self._help_shortcut.activated.connect(self._show_help)
 
         # 任务进度条：跑任务时来回走，结束时填满再收起
         self.progress = QProgressBar()
@@ -5461,6 +5502,8 @@ class LaunchUI(QWidget):
 
     def closeEvent(self, event):
         """关主窗口前先收掉非模态工具窗，避免它们把程序挂在后台。"""
+        self._settings.setValue("ui/geometry", self.saveGeometry())
+        self._settings.setValue("ui/last_dir", self._last_dir)
         self._closing = True
         for dlg in list(self._tool_dialogs):
             try:
@@ -5518,10 +5561,15 @@ class LaunchUI(QWidget):
     # ---------- 外部入口 ----------
     def _pick_image(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择手办照片", "",
+            self, "选择手办照片", self._last_dir,
             "图片 (*.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*)")
-        if not path:
+        if path:
+            self._load_image(path)
+
+    def _load_image(self, path: str):
+        if not path or not Path(path).is_file():
             return
+        self._last_dir = str(Path(path).parent)
         self._image_path = path
         self.lbl_image.setText(Path(path).name)
         self.lbl_image.setToolTip(path)
@@ -5539,6 +5587,7 @@ class LaunchUI(QWidget):
         self.board.clear()
         self.pv_wrap.setVisible(False)
         self.step_label.setText("准备就绪")
+        self._step_bar.set_step(0)
         self._set_busy(False)
         # 先预览源图
         try:
@@ -5547,6 +5596,49 @@ class LaunchUI(QWidget):
             self.canvas.set_image(rgba[..., :3].copy())
         except Exception as exc:
             self._log(f"[错误] 读图失败：{exc}")
+
+    # ---------- 拖拽 / 帮助 ----------
+    _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
+    def dragEnterEvent(self, event):
+        mime = event.mimeData()
+        urls = mime.urls() if mime.hasUrls() else []
+        if any(u.isLocalFile()
+               and Path(u.toLocalFile()).suffix.lower() in self._IMAGE_SUFFIXES
+               for u in urls):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
+            path = url.toLocalFile()
+            if Path(path).suffix.lower() in self._IMAGE_SUFFIXES:
+                self._load_image(path)
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
+
+    def _show_help(self):
+        dlg = ui_kit.AppDialog(
+            self, "三步做出桌宠",
+            "选图 → 框主体 → 生成。眼睛和头发都可以跳过。", width=560)
+        body = QLabel(
+            "<div style='line-height:170%'>"
+            "<b>1. 选图</b>：点「选择图片」，或把白底图直接拖进窗口。<br>"
+            "<b>2. 框主体</b>：拖框圈住主体，回车确认；右侧可以补点、预览。<br>"
+            "<b>3. 生成</b>：需要眨眼就标眼睛，不需要直接点生成。<br><br>"
+            "<b>快捷键</b><br>"
+            "回车：确认当前步骤　·　S：跳过<br>"
+            "U：回退一步　·　F1：打开这份说明<br>"
+            "滚轮 / ＋－：缩放画布"
+            "</div>")
+        body.setWordWrap(True)
+        dlg.add_widget(body)
+        dlg.add_button(ui_kit.PrimaryButton("知道了"), default=True)
+        dlg.exec()
 
     def _rotated_rgba(self, im: Image.Image):
         exif = im.getexif().get(274, 1)
@@ -6736,6 +6828,16 @@ class LaunchUI(QWidget):
         self.step_label.setText(title)
         if hint:
             self.hint_label.setText(hint)
+        bar = getattr(self, "_step_bar", None)
+        if bar is not None:
+            if "完成" in title:
+                bar.set_step(3)
+            elif any(k in title for k in ("已抠图", "眼睛", "标注", "生成")):
+                bar.set_step(2)
+            elif any(k in title for k in ("框", "补点", "选点", "预览", "抠图")):
+                bar.set_step(1)
+            elif any(k in title for k in ("读图", "准备", "选图")):
+                bar.set_step(0)
         QApplication.processEvents()
 
     # ---------- 交互等待 ----------
@@ -8135,6 +8237,7 @@ class LaunchUI(QWidget):
 def run_ui():
     prefer_xcb()   # 必须在 QApplication 之前决定平台插件
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    theme.apply(app)
     win = LaunchUI()
     win.show()
     app.exec()

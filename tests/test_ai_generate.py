@@ -33,6 +33,8 @@ TAG_COMMIT = "b03cdb7"          # tag v0.1 不得移动
 AUTHORIZED = {
     "desktop_pet/manifest_io.py",
     "desktop_pet/manifest.schema.json",
+    # 新增 Windows 打包 workflow（不改既有 tests.yml）
+    ".github/workflows/build-exe.yml",
 }
 # v0.2 基线：expr_state.py 重新归零字节保护（joy/sleepy 只做覆盖层键）。
 PROTECTED = (

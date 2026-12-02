@@ -38,6 +38,7 @@ import numpy as np
 from PIL import Image
 
 from cutout_to_pet import DEFAULT_CANON, DEFAULT_OUT, build_one, keep_main_parts
+import theme
 
 def _setup_cjk_font():
     """挑一个系统里真实存在的中文字体，避免标题显示成方块。"""
@@ -1126,6 +1127,7 @@ def main():
     asset.anchor = (item["anchor"]["x"], item["anchor"]["y"])
     prefer_xcb()   # 必须在 QApplication 之前决定平台插件
     app = QApplication(sys.argv[:1])
+    theme.apply(app)
     height = args.height or item.get("display_height_px") or 256
     win = PetWindow(asset, height)
     win.show()

@@ -1,0 +1,41 @@
+name: build-windows-exe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install PyQt6 opencv-python pillow numpy pymatting pyinstaller
+
+      - name: Build DesktopPet
+        run: |
+          pyinstaller --noconfirm --clean --onedir --windowed ^
+            --name DesktopPet ^
+            --paths desktop_pet ^
+            --add-data "desktop_pet/ui_assets;ui_assets" ^
+            --add-data "desktop_pet/effect_table.json;." ^
+            --add-data "desktop_pet/manifest.schema.json;." ^
+            --collect-submodules completers ^
+            --collect-all pymatting ^
+            --exclude-module torch ^
+            --exclude-module matplotlib ^
+            --exclude-module tkinter ^
+            desktop_pet/launch.py
+
+      - name: Upload portable folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopPet-windows
+          path: dist/DesktopPet
+          if-no-files-found: error
