@@ -54,6 +54,10 @@ _DEFAULT_CHAT = {
     "key_file": "",       # 可选 0600 key 文件，环境变量优先
 }
 
+# 自动记忆默认开：每轮原文 0 调用落盘，每 5 轮蒸馏一次。
+# 显式存过 false 的配置仍尊重用户选择（空块按默认 true 补齐）。
+_DEFAULT_MEMORY = {"enabled": True, "distill_every": 5}
+
 # 单次回复 token 上限：常用档位 + 自定义。
 # 档位按主流模型常见的输出上限取；自定义允许填任意正整数，只防溢出。
 TOKEN_PRESETS = (512, 1024, 2048, 4096, 8192, 16384, 32768)
@@ -345,7 +349,8 @@ def load_agent_config(path=None) -> dict:
            "skus": {}, "agent": {}, "voice": {}, "cloud": {},
            "multi_agent": {}, "weights": {}, "routing": {}, "mcp": {},
            "persona": {}, "web_search": {}, "entertainment": {},
-           "persona_v5": {}, "memory_autowrite": {}, "relation": {}}
+           "persona_v5": {}, "memory_autowrite": dict(_DEFAULT_MEMORY),
+           "relation": {}}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -368,6 +373,11 @@ def load_agent_config(path=None) -> dict:
                 "memory_autowrite", "relation"):
         if isinstance(data.get(key), dict):
             cfg[key] = data[key]
+    mem = data.get("memory_autowrite")
+    if isinstance(mem, dict):
+        merged = dict(_DEFAULT_MEMORY)
+        merged.update(mem)
+        cfg["memory_autowrite"] = merged
     return cfg
 
 

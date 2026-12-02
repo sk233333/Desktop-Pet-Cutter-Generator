@@ -1,6 +1,6 @@
 """v0.5.0：人设形式层 / 故事按需注入 / 记忆写回 / 双向关系。
 
-全部离线：临时目录 + 假 provider，不连真实 API / TTS；默认关时零写盘。
+全部离线：临时目录 + 假 provider，不连真实 API / TTS；显式关时零写盘。
 """
 
 from __future__ import annotations
@@ -50,12 +50,14 @@ def _card(sku="demo", stem="idle", layers=None) -> dict:
 
 # ---------- P0 开关与默认等价 ----------
 
-def test_switches_default_off_and_helpers():
+def test_switches_default_and_helpers():
     cfg = cc.load_agent_config("/nonexistent/agent.json")
     assert pc.persona_v5_enabled(cfg) is False
     assert rs.relation_enabled(cfg) is False
-    assert mw.auto_write_enabled(cfg) is False
+    assert mw.auto_write_enabled(cfg) is True          # 自动记忆默认开
     assert mw.distill_every(cfg) == 5
+    assert mw.auto_write_enabled(
+        {"memory_autowrite": {"enabled": False}}) is False
     full = {"persona_v5": {"enabled": True},
             "relation": {"enabled": True},
             "memory_autowrite": {"enabled": True, "distill_every": 99}}
@@ -63,6 +65,18 @@ def test_switches_default_off_and_helpers():
     assert rs.relation_enabled(full) is True
     assert mw.auto_write_enabled(full) is True
     assert mw.distill_every(full) == 50
+
+
+def test_memory_default_on_but_explicit_off_wins(tmp_path):
+    cfg = cc.load_agent_config(tmp_path / "missing.json")
+    assert cfg["memory_autowrite"]["enabled"] is True
+    assert mw.distill_every(cfg) == 5
+    p = tmp_path / "agent.json"
+    p.write_text(json.dumps({"memory_autowrite": {}}), encoding="utf-8")
+    assert mw.auto_write_enabled(cc.load_agent_config(p)) is True
+    p.write_text(json.dumps({"memory_autowrite": {"enabled": False}}),
+                 encoding="utf-8")
+    assert mw.auto_write_enabled(cc.load_agent_config(p)) is False
 
 
 def test_prompt_is_bit_identical_when_new_blocks_empty():
