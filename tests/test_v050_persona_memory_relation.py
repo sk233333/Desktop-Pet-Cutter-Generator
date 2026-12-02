@@ -510,6 +510,57 @@ def test_recall_block_reaches_prompt(tmp_path):
     assert "[recall]" in prompt and "主人怕雨" in prompt
 
 
+def test_event_raw_exact_detail_fallback_and_fuzzy(tmp_path):
+    cfg = {"memory_autowrite": {"enabled": True}}
+    mid = "m-raw"
+    long_text = "白厄嘲讽万敌只会躲在薇塔身后" * 12
+    assert mw.append_turn(mid, 1, "a", "b", "conflict", "disagree",
+                          "桌游", "#1", tmp_path, detail=long_text) == 1
+    # 寒暄轮（neutral）不写事件原文
+    assert mw.append_turn(mid, 2, "a", "b", "neutral", "", "寒暄", "#2",
+                          tmp_path, detail="今天天气不错") == 2
+    slots = mw.load_slots(mid, tmp_path)
+    events = mw.event_records(mid, tmp_path)
+    assert [item["id"] for item in events] == ["#1"]
+    assert events[0]["meeting"] == mid
+    assert events[0]["id"] == slots[0]["raw"] == "#1"   # 一个键走到底
+    assert events[0]["act"] == "conflict"
+    assert len(events[0]["detail"]) <= mw.MAX_DETAIL
+    assert events[0]["detail"] != long_text
+    assert all(item["act"] != "neutral" for item in events)
+
+    def provider(_prompt):
+        return json.dumps({"a": {"topic": "桌游",
+                                 "gist": "A 嘲讽了 B 的玩法"}})
+
+    assert mw.distill_meeting(mid, [("a", "x")], provider, need=2,
+                              root=tmp_path) == {"a": 1}
+
+    block = mw.recall_block(cfg, "a", "x", "白厄嘲讽万敌", root=tmp_path)
+    assert "tier: exact" in block
+    assert "A 嘲讽了 B 的玩法" in block
+    assert "conflict a->b" in block and "白厄嘲讽万敌" in block
+    assert long_text not in block          # 只带主干，不灌整场原文
+    assert "raw: #1" in block
+    # 无相似命中：只回标签 + gist，不取 detail
+    miss = mw.recall_block(cfg, "a", "x", "量子力学", root=tmp_path)
+    assert "A 嘲讽了 B 的玩法" in miss
+    assert "conflict a->b" not in miss
+    assert "白厄嘲讽万敌" not in miss
+    assert "raw: none" in miss
+
+    # 跨 tier 后 fuzzy 只剩 gist；.raw 文件仍在（移出不是删除）
+    raw_files = list((tmp_path / ".raw").glob("*.jsonl"))
+    assert raw_files
+    mw.bump_epoch("a", "x", tmp_path)
+    fuzzy = mw.recall_block(cfg, "a", "x", "白厄嘲讽万敌", root=tmp_path)
+    assert "tier: fuzzy" in fuzzy
+    assert "A 嘲讽了 B 的玩法" in fuzzy
+    assert "conflict a->b" not in fuzzy
+    assert all(path.exists() for path in raw_files)
+    assert mw.event_records(mid, tmp_path)
+
+
 # ---------- P4 互揭短 ----------
 
 def test_mutual_exposure_uses_only_unlocked_sayable(tmp_path):

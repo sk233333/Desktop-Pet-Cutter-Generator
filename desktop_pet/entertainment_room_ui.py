@@ -518,7 +518,7 @@ class EntertainmentWorker(QThread):
         total = memory_writer.append_turn(
             self._session_id, self._slot_count, sku,
             target=target[0], act=self._act_of(text), stance=_stance(text),
-            topic=self._topic, raw=f"#{self._slot_count}")
+            topic=self._topic, raw=f"#{self._slot_count}", detail=text)
         if total <= 0:
             return
         every = memory_writer.distill_every(cfg)

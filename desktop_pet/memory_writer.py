@@ -45,6 +45,9 @@ MAX_DISTILL_ITEMS = 4
 ACTS = ("conflict", "jeer", "support", "interrupt", "neutral")
 MAX_TOPIC = 80
 MAX_SLOTS = 5000
+MAX_DETAIL = 80
+RECALL_DETAILS = 3
+MIN_EVENT_SIM = 0.05
 MEETING_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SCOPE_RE = re.compile(r"^[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$")
@@ -670,9 +673,28 @@ def count_slots(meeting_id, root=None) -> int:
     return len(_read_jsonl(p)) if p else 0
 
 
+def _append_event(meeting_id, turn, speaker, target, act, topic, detail,
+                  root=None) -> bool:
+    """事件原文只对命中 act 的轮写；``id`` 与 ``.hot.raw`` 是同一个 ``#t``。"""
+    text = redact(detail, MAX_DETAIL)
+    if not text:
+        return False
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+              "id": f"#{turn}", "meeting": str(meeting_id),
+              "speaker": str(speaker), "target": str(target or "")[:40],
+              "act": str(act), "topic": str(topic or "")[:MAX_TOPIC],
+              "detail": text}
+    return _append_jsonl(raw_path(None, root), record)
+
+
 def append_turn(meeting_id, t, speaker, target="", act="neutral",
-                stance="", topic="", raw="", root=None) -> int:
-    """每轮 0 调用的结构化槽位；返回该会议累计条数（失败 -1）。"""
+                stance="", topic="", raw="", root=None, detail="") -> int:
+    """每轮 0 调用的结构化槽位；返回该会议累计条数（失败 -1）。
+
+    ``#t`` 是唯一键：``.hot.raw`` 与 ``.raw.id`` 写同一个值，回查用
+    ``(meeting, #t)``，不另建映射表。``detail`` 只在 ``act != neutral``
+    时落 ``.raw``，截断到主干；寒暄轮不写。
+    """
     p = hot_path(meeting_id, root)
     if p is None:
         return -1
@@ -683,15 +705,39 @@ def append_turn(meeting_id, t, speaker, target="", act="neutral",
     speaker = str(speaker or "")
     if not valid_sku(speaker):
         return -1
+    act_value = act if act in ACTS else "neutral"
     payload = {"t": turn, "meeting": str(meeting_id),
                "speaker": speaker, "target": str(target or "")[:40],
-               "act": act if act in ACTS else "neutral",
+               "act": act_value,
                "stance": str(stance or "")[:20],
                "topic": redact(topic, MAX_TOPIC),
-               "raw": str(raw or "")[:20]}
+               "raw": str(raw or f"#{turn}")[:20]}
     if not _append_jsonl(p, payload):
         return -1
+    if act_value != "neutral":
+        _append_event(meeting_id, turn, speaker, payload["target"],
+                      act_value, payload["topic"], detail, root)
     return count_slots(meeting_id, root)
+
+
+def event_records(meeting_id, root=None) -> list[dict]:
+    """读某场会议的事件原文；定位键是 ``(meeting, #t)``，不建映射表。"""
+    value = str(meeting_id or "")
+    if not value:
+        return []
+    folder = (Path(root) if root else default_root()) / ".raw"
+    try:
+        files = sorted(p for p in folder.iterdir() if p.suffix == ".jsonl")
+    except OSError:
+        return []
+    out: list[dict] = []
+    for path in files:
+        for item in _read_jsonl(path):
+            if str(item.get("meeting") or "") != value:
+                continue
+            if str(item.get("detail") or ""):
+                out.append(item)
+    return out
 
 
 def load_slots(meeting_id, root=None) -> list[dict]:
@@ -843,11 +889,40 @@ def distill_meeting(meeting_id, agents, provider, need: int = DEFAULT_DISTILL_EV
     return written
 
 
+def _event_detail_lines(meeting, sku, query, root=None,
+                        limit: int = RECALL_DETAILS) -> list[dict]:
+    """按当前输入匹配 topic/act，取最多 K 条主干 detail；不拼整场原文。"""
+    scored: list[list] = []
+    for item in event_records(meeting, root):
+        if str(item.get("speaker") or "") != str(sku) \
+                and str(item.get("target") or "") != str(sku):
+            continue
+        hay = f"{item.get('topic') or ''} {item.get('detail') or ''}"
+        score = similarity(query, hay)
+        if score <= MIN_EVENT_SIM:
+            continue
+        scored.append([score, item])
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    picked: list[dict] = []
+    seen: set[str] = set()
+    for _score, item in scored:
+        ident = str(item.get("id") or "")
+        if not ident or ident in seen:
+            continue
+        seen.add(ident)
+        picked.append(item)
+        if len(picked) >= max(1, int(limit)):
+            break
+    return picked
+
+
 def recall_block(cfg, sku, stem="", query="", tier=None,
                  root=None) -> str:
-    """一行 ``[recall]`` 纯值 + 一句 gist；开关关时返回空串。
+    """一行 ``[recall]`` 纯值 + 一句 gist；exact 档再真读主干 detail。
 
-    ``tier`` 为 None 时按条目所在蒸馏纪元判断 exact / fuzzy。
+    ``tier`` 为 None 时按条目所在蒸馏纪元判断 exact / fuzzy。fuzzy 只回
+    标签 + gist；exact 用当前输入匹配 topic/act，最多 3 条、每条只带
+    主干 detail。无相似命中时同样只回标签 + gist，不硬凑。
     """
     if not auto_write_enabled(cfg):
         return ""
@@ -856,13 +931,27 @@ def recall_block(cfg, sku, stem="", query="", tier=None,
     picked = recall(entries, query, 1)
     if not picked:
         return ""
-    gist = str(picked[0].get("text") or "")[:MAX_TEXT]
-    stamp = str(picked[0].get("at") or "")
+    top = picked[0]
+    gist = str(top.get("text") or "")[:MAX_TEXT]
+    stamp = str(top.get("at") or "")
     scope = stamp[:7] if len(stamp) >= 7 else "unknown"
     strength = similarity(query, gist)
     if tier is None:
-        tier = tier_of_entry(picked[0], sku, stem, root)
+        tier = tier_of_entry(top, sku, stem, root)
+    details = []
+    if str(tier) == "exact":
+        details = _event_detail_lines(top.get("meeting"), sku, query, root)
+    marker = ",".join(str(item.get("id") or "") for item in details) or "none"
     line = (f"[recall] tier: {str(tier)[:8]} | strength: {strength:.2f} | "
-            f"scope: {scope} | raw: available")
-    return f"{line}\n{gist}"
+            f"scope: {scope} | raw: {marker}")
+    if not details:
+        return f"{line}\n{gist}"
+    lines = [line, gist]
+    for item in details:
+        lines.append(
+            f"{str(item.get('act') or 'neutral')} "
+            f"{str(item.get('speaker') or '')}->"
+            f"{str(item.get('target') or 'owner')}："
+            f"{str(item.get('detail') or '')[:MAX_DETAIL]}")
+    return "\n".join(lines)
 
