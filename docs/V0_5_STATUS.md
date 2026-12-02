@@ -24,13 +24,15 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 > 定稿：`v0.4.0` tag 已随批推送，不存在「本地 10 / 远端 9」；实测本地 10、远端 10，与 `HANDOFF_V0_4.md` §9「已提交、已打标签并推送」一致。
 
-## 3. 三个新开关（默认关、彼此独立）
+## 3. 三个新开关（彼此独立；自动记忆默认开）
 
 ```json
 "persona_v5":        { "enabled": false },
-"memory_autowrite":  { "enabled": false, "distill_every": 5 },
+"memory_autowrite":  { "enabled": true, "distill_every": 5 },
 "relation":          { "enabled": false }
 ```
+
+`persona_v5` / `relation` 仍默认关；`memory_autowrite` 自 `c583837` 起默认开（缺省块补为 true，显式 `enabled: false` 仍尊重）。
 
 | 开关 | 打开后 | 关闭后 |
 |---|---|---|
@@ -46,15 +48,17 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 | 环境 | 结果 | 说明 |
 |---|---|---|
-| 离屏全量（有 PyQt6，HEAD） | `807 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q` |
-| 干净 venv（无 PyQt6，HEAD） | `775 passed / 7 skipped / 2 failed`（合计 784） | `/tmp/petvenv2`，CI 五包，见 4.4 |
-| 差值 | `807 − 784 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点 |
+| 离屏全量（有 PyQt6，HEAD） | `809 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q`；A 提交后实测 |
+| 干净 venv（无 PyQt6，HEAD） | `775 passed / 7 skipped / 2 failed`（合计 784） | `/tmp/petvenv2`，CI 五包；上轮真 venv 实测，本批未复测 |
+| 差值 | 上轮配对 `807 − 784 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点；本批离屏 +2 未在 venv 复测，暂不重算 |
 
 - `test_pet_window_mouth.py` 19 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
 - `test_v050_gui.py` 6 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
 - 25 个用例 − 2 个 skip 节点 = 23，与 `807 − 784` 对齐。
 - v0.5.0 tag 回执仍为 `796 passed`（当时 `test_v050_gui.py` 只有 2 个用例）；
-  HEAD 依次追加：记忆治理 UI 5 项、v0.5.1 P1 2 项 / P2 2 项 / P3 2 项。
+  HEAD 依次追加：`c9b4e1a` +5（GUI +4、episodes 列表 +1）、P1/P2/P3 各 2 共 +6、
+  `c583837` 记忆默认开 +1、A 批事件原文 +1 → 809。
+  `807 − 796 = 11 = 5 + 6`，无未归属项。
 
 ### 4.2 七个 skip 是谁
 
@@ -167,7 +171,7 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 | 正常沟通 | 无冲突的一轮 | `familiarity +1`；达阈值只解锁对方 `known_lore` | 解锁只加「知道」，不自动进 prompt |
 | 回升 | 连续 3 轮无冲突 | +1 | 上限 5；同场冷却 |
 | 调解 | 席位菜单「调解 +1 心」 | 被调解方 +1 | 上限 5；只改一侧；写 `source: user_explicit` |
-| 衰减 | 长时间无互动（默认 7 天） | −1 | 下限 1；0 只能由冲突打出 |
+| 时间衰减 | 已移除（v0.5.1） | 0 | 无时间衰减；规则口径跨 ≥7 天不变，测试取 30 天更严；0 只能由冲突打出 |
 
 ## 7. 数据落点（全部 0600，不进仓库）
 
@@ -211,12 +215,14 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 
 - **C-1 清洁口径未闭合**：干净 venv 有 2 项既有 `test_v032_meeting` 失败（见 4.3），本批按 A 方案留痕，不改代码、不重打 tag。
 - 真实声卡播放、嘴型同步、Win/mac、真实 TTS、12 席长稳沿用 v0.4.0 未验证项。
-- 关系衰减只做下限保护，不做完整遗忘曲线；`A-MEM` 式记忆演化不做。
+- 无时间衰减（v0.5.1 起）；不做完整遗忘曲线，也不做 `A-MEM` 式记忆演化。
 - `inferred` 条目只落盘展示，不自动转正；无「改判来源」入口。
 - 续跑从磁盘读关系只读值，不重写 `hearts`；历史导出只带关系快照。
 - 故事注入只扫当前输入，不做跨轮递归扫描。
 
-## 11. 下一版候选（v0.5.1，尚未开始）
+## 11. 下一版候选（v0.5.1 进行中）
+
+A（`exact` 档真读 `.raw` 主干 detail）已落地；以下仍为候选。
 
 - 关系页增加按席位的双向矩阵筛选与时间线。
 - **episodes 语义召回**接入娱乐讨论（当前只接单聊）。

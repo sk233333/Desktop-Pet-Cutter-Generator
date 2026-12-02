@@ -64,7 +64,7 @@
 
 | 动作 | 触发 | LLM 调用 | 写哪 |
 |---|---|---|---|
-| `append_turn` | 每轮末 | 0 | `memory/.hot/<meeting_id>.jsonl`（结构化槽位，不含原文） |
+| `append_turn` | 每轮末 | 0 | `memory/.hot/<meeting_id>.jsonl`；命中非 neutral `act` 时同步一条 `.raw` 事件（`id` 与 `.hot.raw` 同为 `#t`，detail ≤80） |
 | `apply_relation_delta` | `_stance` 命中信号 | 0 | `relations/<sku>__<stem>.json` |
 | `distill` | 累计 N 轮（非墙钟） | 1 | `memory/` 冷层，按 sku 分键多份 gist |
 | `recall` | 拼 prompt 前 | 0 | 仅返回一行 `[recall]` + 一句 gist |
@@ -74,8 +74,9 @@
 
 ## 5. tier 与 `[recall]`（P3）
 
-- `exact`（刚散会）：gist + 主干 detail + `.raw` 可回查；`fuzzy`（累积 N 轮后）：只留 gist + 一行 `[recall]`。
-- 细节去向按 B：detail 从 prompt 与主档删除，`.raw` 指针保留；`raw` 命中允许升档（只改 `last_recalled`）。
+- `exact`（刚散会）：一行 `[recall]` + gist + 最多 3 条主干 detail；按当前输入匹配 topic/act，每条 detail ≤80 字，不拼整场原文。
+- `fuzzy`（累积 N 轮后）：只留 gist + 一行 `[recall]`；无相似命中时同样只回标签 + gist，不硬凑 detail。
+- 细节去向按 B：detail 从 prompt 与主档移出，`.raw` 文件保留、蒸馏不删；回查键 `(meeting, #t)`，不建映射表。
 - 骨架免疫模糊：`user_explicit` / 决策 / 承诺 / `fact` / 关系格子永不进模糊层；`inferred` 不参与人格。
 - `familiarity` 照常涨、`known_lore` 照常解锁，detail 强度独立下降。
 - `[recall]` 与 `[tone]` 同归 `source: code`，代码查封闭表；全文无「请演得像记不清」。
@@ -98,15 +99,19 @@
 
 | 项 | 结果 |
 |---|---|
-| 提交序列 | `c9b4e1a` fix(记忆 UI) → `39cde27` docs(边界) → `51c0f83` P1 → `e069f7f` P2 → `a2279a2` P3（未 push、未新 tag） |
-| 离屏全量 | `807 passed`（v0.5.0 基线 796，HEAD 累计 +11） |
-| 干净 venv | `775 passed / 7 skipped / 2 failed`（合计 784；2 failed 为既有 `test_v032_meeting:776/826` 直接 import PyQt6） |
-| 差值 | `807 − 784 = 23`（25 个用例被两个模块级 skip 折成 2 节点） |
+| 提交序列 | `c9b4e1a` fix(记忆 UI) → `39cde27` docs(边界) → `51c0f83` P1 → `e069f7f` P2 → `a2279a2` P3 → `c0eb7a1` docs(§14 回补) → `c583837` 记忆默认开 → `952ab63` A(feat+test) → 本 docs commit（未 push、未新 tag） |
+| 离屏全量 | `809 passed`（改动前基线 807；`c583837` +1、本批 A +1） |
+| 干净 venv | `775 passed / 7 skipped / 2 failed`（合计 784；上轮真 venv 实测，本批未复测，`/tmp/petvenv2` 已删） |
+| 差值 | 上轮配对 `807 − 784 = 23`（25 个用例被两个模块级 skip 折成 2 节点）；本批离屏 +2 未在 venv 复测，暂不重算 |
+| 增量归属 | `807 − 796 = 11 = 5 + 6`：`c9b4e1a` +5（GUI +4、episodes 列表 +1）+ P1/P2/P3 各 2 共 +6；无未归属项 |
 | **移除 `apply_decay`** | **单列一行**：运行时调用点 N = 0；`test_revive_and_decay_floor` → `test_no_time_decay_and_revive`，1 换 1；保留 `cooldown` 与事件驱动回升 |
+| 无时间衰减 | 规则口径为跨 ≥7 天不变；测试取 30 天更严；0 心仍只能由冲突打出 |
 | 关系断言 | 2/85 − 50 = 2/35；2/50 + 50 = 3/0；5/0 心不溢出；单次 −80 按 −50；同场同类信号第 2 次不重复；默认单向；寒暄轮 mtime 不变 |
 | 蒸馏实测 | 18 槽位 / N=5 时：每满 5 条新槽位调用 1 次；输出键数 = 本次 agents 内命中数；未知 sku 丢弃；失败不改游标下轮补写 |
-| 隔离与召回 | A 的 gist 只进 A 的 `__meeting.json`；B 的 `[recall]` 不含 A 的 gist；`[recall]` 全文无「请演得像记不清」 |
-| tier | 刚蒸馏条目 `exact`，旧条目 `fuzzy`；`user_explicit` 骨架永远 `exact`；纪元按蒸馏轮次推进，不用墙钟 |
-| 偏离 | `exact` 目前也只注入 gist（附 `raw: available`），主干 detail 留在 `.raw` 未进 prompt；不硬删、可按 cue 升档，后续要补 detail 注入不改变数据格式 |
+| 隔离与召回 | A 的 gist 只进 A 的 `__meeting.json`；B 的 `[recall]` 不含 A 的 gist；无相似命中时注入块不含 detail 行；`[recall]` 全文无「请演得像记不清」 |
+| tier | 刚蒸馏条目 `exact`，按 topic/act 真读 `.raw` 主干 detail（≤3 条 / ≤80 字）；旧条目 `fuzzy` 只回 gist；`user_explicit` 骨架永远 `exact`；纪元按蒸馏轮次推进，不用墙钟 |
+| 偏离 | 上一轮「`exact` 只注入 gist」已闭合：`exact` 现在真读 `.raw`；`fuzzy` / 无命中仍只回标签 + gist，数据格式未变 |
+| `[tone]` | 既有能力（v0.5.0 已交付，`source: code` 封闭表）；本批只登记，不计入本批新增 |
+| 文件形态 | 只在既有 `memory_writer` 内新增函数（`_append_event` / `event_records` / `_event_detail_lines`）并扩展 `append_turn`，未新建文件 |
 | 红线 | 三开关全关 `prompt 逐字一致 True`；保护 7 项与 `arbiter.py` 零 diff；不新增网络面 / 第四个开关 |
-| 未闭合 | 2 个既有失败仍为 `test_v032_meeting.py:776/826`；`v0.5.0` tag 与远端未动 |
+| 未闭合 | 2 个既有失败仍为 `test_v032_meeting.py:776/826`；`v0.5.0` tag 与远端未动；本批未 push、未新 tag |
