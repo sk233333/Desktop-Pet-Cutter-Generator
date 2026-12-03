@@ -34,7 +34,7 @@ def test_v036_dialogs_have_minimum_and_grip():
                    "self.setMinimumSize(500, 420)"):
         assert needle in src
     assert src.count("self.setSizeGripEnabled(True)") >= 3
-    for name in ("action_dialog.py", "new_sku_wizard.py", "upgrade_wizard.py"):
+    for name in ("new_sku_wizard.py", "upgrade_wizard.py"):
         text = _src(name)
         assert "self.setSizeGripEnabled(True)" in text
         assert "self.setMinimumSize(" in text

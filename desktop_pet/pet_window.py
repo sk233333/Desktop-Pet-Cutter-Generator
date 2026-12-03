@@ -26,7 +26,8 @@
 左右相挤会互相推开，从上方砸到另一只会被弹起并滑向一侧，不会叠罗汉。
 
 操作：左键拖动/单击，滚轮缩放（保持脚底位置）；双击暂停；
-右键菜单可暂停、开关眨眼/视线/落地、退出这只桌宠；滚轮缩放。
+右键菜单里的「动画」子菜单可暂停、开关眨眼/视线/落地/头发、调摆动幅度与漂移方向；
+底部的「关闭桌宠」只关这一只；滚轮缩放。
 注意：Wayland 合成器不允许客户端定位窗口，惯性/落地回弹/自由摆放都无法生效。
 启动时会自动改走 XWayland（xcb）；如需保留原生 Wayland，显式设置
 QT_QPA_PLATFORM=wayland（此时拖动退回系统级移动，没有落地回弹）。
@@ -51,7 +52,7 @@ from PyQt6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QImage,
                          QPainter, QPen, QPixmap, QTransform)
 from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QGridLayout,
                              QGraphicsDropShadowEffect, QHBoxLayout,
-                             QInputDialog, QLabel, QMenu, QMessageBox,
+                             QLabel, QMenu, QMessageBox,
                              QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 try:
@@ -1877,56 +1878,6 @@ class PetWindow(QWidget):
         item["box"]["ok"] = bool(text) and bool(expr_ok or bubble_ok)
         item["done"].set()
 
-    def _open_cloud_event(self):
-        """⑤ UI 调用方：默认关；未就绪只提示，不发起网络。"""
-        try:
-            from .cloud_office import cloud_ready, http_poster, send_event
-        except ImportError:
-            from cloud_office import cloud_ready, http_poster, send_event
-        cfg = self._chat_cfg.get("cloud") if isinstance(self._chat_cfg, dict) else None
-        if not cloud_ready(cfg):
-            QMessageBox.information(
-                self, "办公事件",
-                "云办公默认关闭。\n需要 agent.json 的 cloud.enabled=true、"
-                "consent=true、https 开头的 base_url，且 key_env 指向的"
-                "环境变量非空。")
-            return
-        text, ok = QInputDialog.getText(self, "办公事件", "要播报的文本：")
-        if not ok or not text.strip():
-            return
-        ans = QMessageBox.question(
-            self, "办公事件",
-            "将把这段文本发送到已配置的 https 服务。\n"
-            "只发 kind / text / emotion，不执行办公动作，也不回传确认。继续？")
-        if ans != QMessageBox.StandardButton.Yes:
-            return
-        result = send_event(
-            cfg, {"kind": "manual", "text": text.strip()},
-            poster=http_poster(cfg),
-            logger=lambda line: print(f"[cloud] {line}", file=sys.stderr))
-        if result.get("delivered"):
-            QMessageBox.information(self, "办公事件", "已投递。")
-        else:
-            QMessageBox.warning(
-                self, "办公事件",
-                f"未投递：{result.get('reason') or 'unknown'}")
-
-    def _open_cloud_inbox(self):
-        """AUTH-01：收件箱 UI；执行只走 actions_allow 与现有 ActionBridge。"""
-        try:
-            from .auth_ui import CloudInboxDialog
-        except ImportError:
-            from auth_ui import CloudInboxDialog
-        cfg = load_agent_config()
-        self._chat_cfg = cfg
-
-        def _executor(action_id, event):
-            if self.actions is None:
-                return False
-            return bool(self.actions.dispatch(action_id))
-
-        CloudInboxDialog(self, cfg=cfg, executor=_executor).exec()
-
     def _open_usage_panel(self):
         """用量统计：只读类别累计；默认关时给开启提示。"""
         try:
@@ -1982,23 +1933,6 @@ class PetWindow(QWidget):
             "本对话框不显示 key 内容。",
         ]
         QMessageBox.information(self, "密钥来源", "\n".join(lines))
-
-    def _open_action_settings(self):
-        """图形化配置动作：选程序、勾双击、保存后立即生效（不用重启）。"""
-        from action_dialog import ActionDialog
-        dlg = ActionDialog(self.actions.cfg if self.actions else {}, self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        try:
-            self.actions = ActionBridge.for_asset(
-                self.asset, _ExprPort(self.arbiter, lambda: self.expr_enabled), self)
-            self.actions.feedback.connect(self._feedback_bubble)
-        except Exception:
-            self.actions = None
-            return
-        tip = ("动作已保存，双击我试试 ~"
-               if self.actions.binding("double_tap") else "动作已保存，右键菜单里能用了")
-        self._bubble(tip, "surprise")
 
     # ---------- AI 对话（A1） ----------
     def _chat_busy(self) -> bool:
@@ -2368,11 +2302,6 @@ class PetWindow(QWidget):
             act_chat.setEnabled(False)
             act_chat.setToolTip(
                 "在编辑器 AI 图标里填模型并勾选「对话」，或改 agent.json")
-        act_cloud = menu.addAction("发送办公事件…")
-        act_cloud.setToolTip("云办公默认关；四项就绪才投递，只发类别与文本")
-        act_inbox = menu.addAction("云办公收件箱…")
-        act_inbox.setToolTip(
-            "AUTH-01：手动拉取 / 白名单执行 / 回执；默认关，四项就绪才联网")
         act_history = menu.addAction("聊天记录…")
         act_history.setToolTip("查看这只桌宠的本地聊天记录（只读，可清空）")
         act_memory = menu.addAction("长期记忆…")
@@ -2382,11 +2311,14 @@ class PetWindow(QWidget):
         act_keys = menu.addAction("密钥来源…")
         act_keys.setToolTip("只检查环境变量 / 钥匙串 / 0600 文件，不显示 key 内容")
         menu.addSeparator()
-        act_pause = menu.addAction("继续动画" if self.paused else "暂停动画")
+
+        # 动画相关的开关与参数收进二级菜单，右键菜单只保留一个入口
+        sub_anim = menu.addMenu("动画")
+        act_pause = sub_anim.addAction("继续动画" if self.paused else "暂停动画")
 
         # 表情：随机开关 + 手动试一个；缺眼眶 mask 时给出启用提示而不是整项消失
         has_bank = self.asset.expr_bank() is not None
-        sub_expr = menu.addMenu("表情")
+        sub_expr = sub_anim.addMenu("表情")
         act_expr_rand = None
         act_expr_help = None
         expr_try = {}
@@ -2405,28 +2337,30 @@ class PetWindow(QWidget):
             act_expr_help = sub_expr.addAction("如何启用表情…")
         act_blink = None
         if self.raw_blink:
-            act_blink = menu.addAction("关闭眨眼" if self.blink_enabled else "开启眨眼")
-        act_gaze = menu.addAction("关闭视线跟随" if self.gaze_enabled else "开启视线跟随")
-        act_land = menu.addAction("关闭落地回弹" if self.land_enabled else "开启落地回弹")
+            act_blink = sub_anim.addAction(
+                "关闭眨眼" if self.blink_enabled else "开启眨眼")
+        act_gaze = sub_anim.addAction(
+            "关闭视线跟随" if self.gaze_enabled else "开启视线跟随")
+        act_land = sub_anim.addAction(
+            "关闭落地回弹" if self.land_enabled else "开启落地回弹")
         act_hair = None
         if self.hair_field is not None and self.hair_field.ready:
-            act_hair = menu.addAction("关闭头发飘动" if self.hair_enabled else "开启头发飘动")
+            act_hair = sub_anim.addAction(
+                "关闭头发飘动" if self.hair_enabled else "开启头发飘动")
         # 摆动幅度：整体摇摆 + 头发/衣服同步缩放，0 档等于完全静止
         motion_actions = {}
         if self.animate or self._swing_fields:
-            sub_motion = menu.addMenu("摆动幅度")
+            sub_motion = sub_anim.addMenu("摆动幅度")
             for label, sc in (("静止", 0.0), ("小", 0.5), ("标准", 1.0),
                               ("大", 1.5), ("更大", 2.0), ("夸张", 3.0)):
                 a = sub_motion.addAction(label)
                 a.setCheckable(True)
                 a.setChecked(abs(sc - self.motion_scale) < 1e-6)
                 motion_actions[a] = sc
-        act_dir = menu.addAction("整体漂移方向…")
+        act_dir = sub_anim.addAction("整体漂移方向…")
         act_dir.setToolTip("整只桌宠沿箭头方向往返平移；是「来回摆的轴」，不是往单侧飘")
         menu.addSeparator()
-        act_quit = menu.addAction("退出这只桌宠")
-        menu.addSeparator()
-        act_actions_cfg = menu.addAction("动作设置…")
+        act_quit = menu.addAction("关闭桌宠")
         act = menu.exec(event.globalPos())
 
         if act is not None and act in bound:
@@ -2445,8 +2379,6 @@ class PetWindow(QWidget):
                 "2. 选这张图，在「眼睛」面板沿眼眶点一圈\n"
                 "3. 保存后重新「生成素材并启动桌宠」\n\n"
                 "标完后这只桌宠的表情菜单就会自动出现。")
-        elif act == act_actions_cfg:
-            self._open_action_settings()
         elif act is not None and act == act_chat:
             self._chat_prompt()
         elif act == act_history:
@@ -2455,10 +2387,6 @@ class PetWindow(QWidget):
             self._open_memory()
         elif act is not None and act == act_asr:
             self._asr_prompt()
-        elif act is not None and act == act_cloud:
-            self._open_cloud_event()
-        elif act is not None and act == act_inbox:
-            self._open_cloud_inbox()
         elif act is not None and act == act_usage:
             self._open_usage_panel()
         elif act is not None and act == act_keys:

@@ -269,12 +269,11 @@ def test_v031_cloud_poster_sends_minimal_payload_when_ready(monkeypatch):
                             "emotion": "sleepy"}
 
 
-def test_v031_cloud_menu_calls_send_event_with_ready_check():
+def test_v031_cloud_menu_entries_removed():
     src = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
-    assert "发送办公事件…" in src
-    assert "_open_cloud_event" in src
-    assert "cloud_ready(cfg)" in src
-    assert "http_poster(cfg)" in src
+    # 云办公模块本身保留，但右键菜单入口已按需求移除
+    assert "发送办公事件…" not in src
+    assert "_open_cloud_event" not in src
 
 
 # ---------------------------------------------------------------- 界面保存按钮

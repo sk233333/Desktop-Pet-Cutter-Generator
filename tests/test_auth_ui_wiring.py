@@ -29,11 +29,13 @@ def test_auth_ui_has_all_three_dialogs_and_no_state_writes():
     assert "QThread" in src
 
 
-def test_pet_window_has_cloud_entry_and_no_alias_menu():
+def test_pet_window_has_no_cloud_or_action_settings_entries():
     src = PET_WINDOW.read_text(encoding="utf-8")
-    assert "云办公收件箱…" in src
-    assert "def _open_cloud_inbox" in src
-    assert "CloudInboxDialog" in src
+    # 右键菜单已精简：办公事件 / 收件箱 / 动作设置三个入口移除
+    for gone in ("云办公收件箱…", "_open_cloud_inbox",
+                 "发送办公事件…", "_open_cloud_event",
+                 "动作设置…", "_open_action_settings"):
+        assert gone not in src
     # 只读别名表已从右键菜单移除；别名模块 API 仍保留给运行时
     assert "表情别名表…" not in src
     assert "_open_expr_alias" not in src

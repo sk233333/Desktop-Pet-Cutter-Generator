@@ -614,7 +614,8 @@ def test_pet_window_has_no_legacy_state_writes():
         assert forbidden not in src
     assert 'request("interaction", "expr"' in src
     assert 'def _bubble(self, text: str, state: str = "normal", hold_ms: int = 2000)' in src
-    assert src.count("feedback.connect(self._feedback_bubble)") == 2
+    # 动作设置入口已移除，只剩启动时这一处接线
+    assert src.count("feedback.connect(self._feedback_bubble)") == 1
 
 
 def test_arbiter_matrix_bytes_and_contract_isolated():
