@@ -65,6 +65,7 @@ from manifest_io import SWAY_RANGES, read_manifest  # noqa: E402
 from pet_window import PetPack, PetWindow, prefer_xcb  # noqa: E402
 import theme  # noqa: E402
 import ui_kit  # noqa: E402
+import pet_share  # noqa: E402
 
 SKIP = object()
 
@@ -307,6 +308,16 @@ QPushButton#spaceChat {
 }
 QPushButton#spaceChat:hover { background: #e6f9f4; border-color: #9adccd; }
 QPushButton#spaceChat:disabled { color: #a8b6bf; border-color: #e8eef4; background: #fafcfe; }
+QPushButton#spaceShare {
+    color: #9b6a1c; border: 2px solid #ffe4b6; background: #fff8e6;
+    border-radius: 12px; font-weight: 700; font-size: 11px;
+}
+QPushButton#spaceShare:hover { background: #fff2d2; border-color: #f7d595; }
+QPushButton#spaceAdd {
+    border: 2px dashed #b9ddf6; border-radius: 20px; background: #f8fcff;
+    color: #6aa6cc; font-size: 46px; font-weight: 300;
+}
+QPushButton#spaceAdd:hover { border-color: #62cdb8; background: #f2fbf8; color: #2f9c88; }
 QPushButton#spaceAI {
     color: #3b8fd4; border: 2px solid #cfe6f8; background: rgba(255,255,255,235);
     border-radius: 13px; font-weight: 800; font-size: 11px; padding: 0px;
@@ -4051,23 +4062,133 @@ class PetSpaceWindow(QWidget):
         self.lbl_count.setText(f"已保存 {len(pets)} 只" if pets
                                else "还没有保存的桌宠")
         cols = 3 if self.width() >= 980 else 2
-        for i, (out_dir, it, png) in enumerate(pets):
-            self._grid.addWidget(self._make_card(out_dir, it, png),
-                                 i // cols, i % cols)
+        cards: list[QWidget] = []
+        if not self._batch:      # 批量删除时只列已有桌宠，避免误触导入
+            cards.append(self._make_add_card())
+        cards.extend(self._make_card(out_dir, it, png)
+                     for out_dir, it, png in pets)
+        for i, widget in enumerate(cards):
+            self._grid.addWidget(widget, i // cols, i % cols)
         if not pets:
+            row = (len(cards) + cols - 1) // cols
             self._grid.addWidget(make_empty_state(
                 "还没有桌宠住进来～",
-                "在主界面完成处理并点「生成素材并启动桌宠」，就会出现在这里。"),
-                0, 0, 1, cols)
-        rows = (len(pets) + cols - 1) // cols
-        if pets and self._scroll.widget() is not None:
+                "在主界面完成处理并点「生成素材并启动桌宠」，就会出现在这里；"
+                "也可以点上面的「+」导入别人分享的桌宠。"),
+                row, 0, 1, cols)
+        rows = (len(cards) + cols - 1) // cols
+        if cards and self._scroll.widget() is not None:
             # 让滚动区按卡片最小高度撑开，避免 QGridLayout 把卡片压扁
             self._scroll.widget().setMinimumHeight(rows * 350 + 10)
         for r in range(self._grid.rowCount()):
             self._grid.setRowStretch(r, 0)
-        # 有卡片时把余量留到最后一行下方（卡片保持原高度）；
-        # 空状态则让第 0 行撑开，小猫插画自然居中
-        self._grid.setRowStretch(0 if not pets else max(rows, 1), 1)
+        # 余量留到最后一行下方：卡片（含空状态）保持自然高度，不被压扁/拉高
+        self._grid.setRowStretch(rows, 1)
+
+    def _make_add_card(self) -> QWidget:
+        """网格第一格：点「+」选分享包导入。"""
+        card = QFrame()
+        card.setObjectName("spaceCard")
+        card.setFixedWidth(286)
+        card.setSizePolicy(QSizePolicy.Policy.Fixed,
+                           QSizePolicy.Policy.Preferred)
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(14, 14, 14, 12)
+        cv.setSpacing(10)
+        btn = QPushButton("+")
+        btn.setObjectName("spaceAdd")
+        btn.setFixedSize(250, 222)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setToolTip("选择对方发来的桌宠分享包（.zip）")
+        btn.clicked.connect(self._import_shared)
+        lbl = QLabel("导入分享的桌宠")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl.setStyleSheet("color:#3e4a5c;font-weight:600;")
+        tip = QLabel("选一个 .zip 分享包，导入后点图片召唤")
+        tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#8a99ab;font-size:12px;")
+        cv.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        cv.addWidget(lbl)
+        cv.addWidget(tip)
+        return card
+
+    def _import_shared(self):
+        start = Path.home() / "Desktop"
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入分享的桌宠", str(start if start.exists() else Path.home()),
+            "桌宠分享包 (*.zip);;所有文件 (*)")
+        if not path:
+            return
+        try:
+            _out_dir, _item, info = pet_share.import_pet(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "导入失败", f"这个分享包没法导入：\n{exc}")
+            return
+        self.reload()
+        extra = []
+        if info.get("memory"):
+            extra.append("记忆")
+        if info.get("relation"):
+            extra.append("好感")
+        QMessageBox.information(
+            self, "导入完成",
+            f"「{info['name']}」已经住进桌宠空间。\n"
+            f"点它的图片就能召唤到桌面。"
+            + (f"\n\n已带上：{' / '.join(extra)}" if extra
+               else "\n\n这是一只全新的桌宠，需要重新培养感情。"))
+
+    def _share_one(self, out_dir: Path, item: dict):
+        """导出分享包：默认不含记忆/好感（重新培养），勾选才带上。"""
+        name = str(item.get("label") or item.get("stem") or out_dir.name)
+        dlg = ui_kit.AppDialog(
+            self, "分享桌宠",
+            f"把「{name}」打包成一个文件；对方在桌宠空间点「+」就能导入。")
+        cb_mem = QCheckBox("包含记忆（长期记忆、对话片段、聊天记录）")
+        cb_rel = QCheckBox("包含好感（好感度、熟悉度、关系）")
+        tip = QLabel("都不勾选 = 对方拿到一只全新的桌宠，需要重新培养感情。")
+        tip.setObjectName("dialogSub")
+        tip.setWordWrap(True)
+        dlg.add_widget(cb_mem)
+        dlg.add_widget(cb_rel)
+        dlg.add_widget(tip)
+        cancel = ui_kit.GhostButton("取消")
+        ok = ui_kit.PrimaryButton("导出分享包…")
+        dlg.add_button(cancel)
+        dlg.add_button(ok, default=True)
+        cancel.clicked.connect(dlg.reject)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        safe = re.sub(r'[\\/:*?"<>|\s]+', "_", name).strip("_") or out_dir.name
+        desktop = Path.home() / "Desktop"
+        default = (desktop if desktop.exists() else Path.home()) / \
+            f"{safe}-桌宠分享.zip"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "保存分享包", str(default), "桌宠分享包 (*.zip)")
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+        try:
+            info = pet_share.export_pet(
+                out_dir, item, path,
+                include_memory=cb_mem.isChecked(),
+                include_relation=cb_rel.isChecked())
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", f"没能写出分享包：\n{exc}")
+            return
+        extra = []
+        if info.get("memory"):
+            extra.append("记忆")
+        if info.get("relation"):
+            extra.append("好感")
+        QMessageBox.information(
+            self, "分享包已导出",
+            f"「{info['name']}」已保存到：\n{info['path']}\n\n"
+            + (f"已带上：{' / '.join(extra)}"
+               if extra else "未带记忆和好感，对方需要重新培养。"))
 
     def _make_card(self, out_dir: Path, item: dict, png: Path) -> QWidget:
         stem = str(item.get("stem") or png.stem)
@@ -4151,6 +4272,18 @@ class PetSpaceWindow(QWidget):
             lambda _=False, d=out_dir, it=item, b=ai_btn:
             self._ai_menu(d, it, b))
         ai_btn.raise_()
+        # AI 下面再加一个分享入口：可选带记忆 / 好感导出 zip
+        share_btn = QPushButton("分享", card)
+        share_btn.setObjectName("spaceShare")
+        share_btn.setFixedSize(36, 26)
+        share_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        share_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        share_btn.setToolTip("把这只桌宠打包分享；可选带上记忆和好感")
+        share_btn.move(286 - 14 - 36 - 6, 52)
+        share_btn.setVisible(not self._batch)
+        share_btn.clicked.connect(
+            lambda _=False, d=out_dir, it=item: self._share_one(d, it))
+        share_btn.raise_()
         cv.addLayout(row)
         chat_btn = QPushButton("和它说话…")
         chat_btn.setObjectName("spaceChat")
