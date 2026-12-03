@@ -38,3 +38,9 @@ docs/images/
 
 # IDE 本地文档草稿（正式文档放 docs/）
 .trae/documents/
+
+# 本地一键启动器与打包产物：只在本机使用，不推送
+/DesktopPet
+/build/
+/dist/
+/DesktopPet.spec
