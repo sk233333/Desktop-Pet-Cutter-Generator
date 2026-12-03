@@ -41,6 +41,7 @@ docs/images/
 
 # 本地一键启动器与打包产物：只在本机使用，不推送
 /DesktopPet
+/DesktopPet.desktop
 /build/
 /dist/
 /DesktopPet.spec
