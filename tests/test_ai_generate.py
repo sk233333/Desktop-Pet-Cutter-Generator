@@ -35,6 +35,8 @@ AUTHORIZED = {
     "desktop_pet/manifest.schema.json",
     # 新增 Windows 打包 workflow（不改既有 tests.yml）
     ".github/workflows/build-exe.yml",
+    # 推 v* 标签自动构建并发布 Release
+    ".github/workflows/release-exe.yml",
 }
 # v0.2 基线：expr_state.py 重新归零字节保护（joy/sleepy 只做覆盖层键）。
 PROTECTED = (

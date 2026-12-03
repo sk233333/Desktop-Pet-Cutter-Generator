@@ -773,6 +773,7 @@ def test_history_strict_write_failure_raises(tmp_path):
 
 def test_expert_worker_search_only_feeds_host_summary(monkeypatch):
     """主持席联网：只拼进主持总结提示，不发给其他席位，不勾选就不检索。"""
+    pytest.importorskip("PyQt6")
     from PyQt6.QtCore import QCoreApplication
 
     QCoreApplication.instance() or QCoreApplication([])
@@ -823,6 +824,7 @@ def test_expert_worker_search_only_feeds_host_summary(monkeypatch):
 
 def test_expert_worker_search_skipped_when_not_ready(monkeypatch):
     """本机没配搜索时即使勾选也不发检索、不拼资料。"""
+    pytest.importorskip("PyQt6")
     from PyQt6.QtCore import QCoreApplication
 
     QCoreApplication.instance() or QCoreApplication([])
