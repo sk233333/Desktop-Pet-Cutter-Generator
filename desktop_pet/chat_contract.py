@@ -57,6 +57,8 @@ _DEFAULT_CHAT = {
 # 自动记忆默认开：每轮原文 0 调用落盘，每 5 轮蒸馏一次。
 # 显式存过 false 的配置仍尊重用户选择（空块按默认 true 补齐）。
 _DEFAULT_MEMORY = {"enabled": True, "distill_every": 5}
+# 人设两层（性格形式层 + 故事层）默认开启；agent.json 显式写 false 可关
+_DEFAULT_PERSONA_V5 = {"enabled": True}
 
 # 单次回复 token 上限：常用档位 + 自定义。
 # 档位按主流模型常见的输出上限取；自定义允许填任意正整数，只防溢出。
@@ -91,6 +93,8 @@ def build_system_prompt(persona: dict, allowed: dict, memories=None,
     p = persona if isinstance(persona, dict) else {}
     name = str(p.get("name") or "桌宠")
     persona_text = str(p.get("persona") or "")
+    story = str(p.get("story") or "").strip()
+    story_line = f"故事背景：{story}\n" if story else ""
     style = str(p.get("style") or "一句口语，不超过 30 字")
     card_block = str(persona_block or "").strip()
     card_block = f"\n{card_block}\n" if card_block else ""
@@ -113,6 +117,7 @@ def build_system_prompt(persona: dict, allowed: dict, memories=None,
                         + "\n")
     return (
         f"你是{name}。{persona_text}\n"
+        f"{story_line}"
         f"说话风格：{style}\n"
         f"{card_block}"
         f"{extra_block}"
@@ -356,7 +361,8 @@ def load_agent_config(path=None) -> dict:
            "skus": {}, "agent": {}, "voice": {}, "cloud": {},
            "multi_agent": {}, "weights": {}, "routing": {}, "mcp": {},
            "persona": {}, "web_search": {}, "entertainment": {},
-           "persona_v5": {}, "memory_autowrite": dict(_DEFAULT_MEMORY),
+           "persona_v5": dict(_DEFAULT_PERSONA_V5),
+           "memory_autowrite": dict(_DEFAULT_MEMORY),
            "relation": {}}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -385,6 +391,11 @@ def load_agent_config(path=None) -> dict:
         merged = dict(_DEFAULT_MEMORY)
         merged.update(mem)
         cfg["memory_autowrite"] = merged
+    pv5 = data.get("persona_v5")
+    if isinstance(pv5, dict):
+        merged = dict(_DEFAULT_PERSONA_V5)
+        merged.update(pv5)
+        cfg["persona_v5"] = merged
     return cfg
 
 
@@ -525,17 +536,17 @@ def resolve_persona(cfg: dict, sku: str, stem: str = "") -> dict:
     base = dict(entry) if isinstance(entry, dict) else {}
     base.pop("pets", None)
     own = pet_entry(cfg, sku, stem)
-    for key in ("name", "persona"):
+    for key in ("name", "persona", "story"):
         if key in own:
             base[key] = own[key]
     return base
 
 
 def write_pet_persona(sku: str, stem: str, name: str, persona: str,
-                      path=None) -> dict:
-    """只更新 ``skus[sku].pets[stem]`` 的名字 / 人设，不动同 SKU 其它桌宠。
+                      path=None, story: str = "") -> dict:
+    """只更新 ``skus[sku].pets[stem]`` 的名字 / 性格 / 故事，不动同 SKU 其它桌宠。
 
-    名字或人设为空时删掉对应字段；两者都空则移除该桌宠自己的条目。
+    名字、性格或故事为空时删掉对应字段；全空则移除该桌宠自己的条目。
     只改 agent.json，不碰 manifest / 素材文件。
     """
     sku, stem = str(sku or ""), str(stem or "")
@@ -549,6 +560,7 @@ def write_pet_persona(sku: str, stem: str, name: str, persona: str,
     own = pets.get(stem)
     own = dict(own) if isinstance(own, dict) else {}
     name, persona = str(name or "").strip(), str(persona or "").strip()
+    story = str(story or "").strip()
     if name:
         own["name"] = name
     else:
@@ -557,6 +569,10 @@ def write_pet_persona(sku: str, stem: str, name: str, persona: str,
         own["persona"] = persona
     else:
         own.pop("persona", None)
+    if story:
+        own["story"] = story
+    else:
+        own.pop("story", None)
     if own:
         pets[stem] = own
     else:

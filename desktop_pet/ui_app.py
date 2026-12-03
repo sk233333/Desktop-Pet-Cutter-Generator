@@ -310,7 +310,7 @@ QPushButton#spaceChat:hover { background: #e6f9f4; border-color: #9adccd; }
 QPushButton#spaceChat:disabled { color: #a8b6bf; border-color: #e8eef4; background: #fafcfe; }
 QPushButton#spaceShare {
     color: #9b6a1c; border: 2px solid #ffe4b6; background: #fff8e6;
-    border-radius: 12px; font-weight: 700; font-size: 11px;
+    border-radius: 12px; font-weight: 700; font-size: 11px; padding: 0px;
 }
 QPushButton#spaceShare:hover { background: #fff2d2; border-color: #f7d595; }
 QPushButton#spaceAdd {
@@ -1475,10 +1475,8 @@ class AIPanelDialog(QDialog):
              "多步工具循环；默认关，失败回 idle。"),
             ("多 Agent 配置期", ("multi_agent", "enabled"),
              "配置期扇出出报告；不进运行时。"),
-            ("云办公", ("cloud", "enabled"),
-             "仍需 consent + https + key_env 四项才就绪。"),
             ("人设两层", ("persona_v5", "enabled"),
-             "性格形式层 + 故事层按需注入；默认关，全关时与 v0.4.0 一致。"),
+             "性格形式层 + 故事层按需注入；默认开，可在这里关闭。"),
             ("自动记忆", ("memory_autowrite", "enabled"),
              "每轮把对话原文写入 .raw（0 次调用），每 N 轮蒸馏成 episodes。"),
             ("关系", ("relation", "enabled"),
@@ -3863,11 +3861,11 @@ class PersonaDialog(QDialog):
     """人设：改名字 + 改人设；人设按 SKU 存 agent.json，不改素材文件。"""
 
     def __init__(self, parent, name: str, persona: str, sku: str = "",
-                 stem: str = ""):
+                 stem: str = "", story: str = ""):
         super().__init__(parent)
         self.setWindowTitle("人设")
-        self.resize(520, 430)
-        self.setMinimumSize(420, 340)
+        self.resize(560, 580)
+        self.setMinimumSize(460, 460)
         self.setSizeGripEnabled(True)
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
@@ -3880,7 +3878,7 @@ class PersonaDialog(QDialog):
         lay.addWidget(head)
         where = f"{sku}/{stem}" if (sku and stem) else (sku or stem)
         sub = QLabel(
-            f"名字同步到桌宠空间和对话；人设只保存到这一只桌宠「{where}」，"
+            f"名字同步到桌宠空间和对话；性格与故事只保存到这一只桌宠「{where}」，"
             "同 SKU 的其它桌宠互不影响，只影响聊天，不改素材文件。")
         sub.setWordWrap(True)
         sub.setStyleSheet("color:#8d99a8;")
@@ -3891,12 +3889,24 @@ class PersonaDialog(QDialog):
         self.ed_name.setPlaceholderText("留空则用素材名")
         lay.addWidget(self.ed_name)
 
-        lay.addWidget(QLabel("人设（可选）"))
+        box_trait = QGroupBox("性格")
+        trait_lay = QVBoxLayout(box_trait)
         self.ed_persona = QPlainTextEdit()
         self.ed_persona.setPlainText(persona)
         self.ed_persona.setPlaceholderText(
-            "例如：话少、慢半拍、爱盯着人看；所有话都冒在气泡里。")
-        lay.addWidget(self.ed_persona, 1)
+            "它是什么样：话少、慢半拍、爱盯着人看；所有话都冒在气泡里。")
+        trait_lay.addWidget(self.ed_persona)
+        lay.addWidget(box_trait, 3)
+
+        box_story = QGroupBox("故事")
+        story_lay = QVBoxLayout(box_story)
+        self.ed_story = QPlainTextEdit()
+        self.ed_story.setPlainText(story)
+        self.ed_story.setPlaceholderText(
+            "它从哪来：住在窗台的旧书店、怕打雷、在等一个没回来的人……"
+            "会作为背景设定进对话，不必写成小说。")
+        story_lay.addWidget(self.ed_story)
+        lay.addWidget(box_story, 2)
 
         row = QHBoxLayout()
         row.addStretch(1)
@@ -3909,8 +3919,10 @@ class PersonaDialog(QDialog):
         row.addWidget(btn_ok)
         lay.addLayout(row)
 
-    def values(self) -> tuple[str, str]:
-        return self.ed_name.text().strip(), self.ed_persona.toPlainText().strip()
+    def values(self) -> tuple[str, str, str]:
+        return (self.ed_name.text().strip(),
+                self.ed_persona.toPlainText().strip(),
+                self.ed_story.toPlainText().strip())
 
 
 # ------------------------------------------------------------------
@@ -4275,11 +4287,11 @@ class PetSpaceWindow(QWidget):
         # AI 下面再加一个分享入口：可选带记忆 / 好感导出 zip
         share_btn = QPushButton("分享", card)
         share_btn.setObjectName("spaceShare")
-        share_btn.setFixedSize(36, 26)
+        share_btn.setFixedSize(58, 26)
         share_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         share_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         share_btn.setToolTip("把这只桌宠打包分享；可选带上记忆和好感")
-        share_btn.move(286 - 14 - 36 - 6, 52)
+        share_btn.move(286 - 14 - 58 - 6, 52)
         share_btn.setVisible(not self._batch)
         share_btn.clicked.connect(
             lambda _=False, d=out_dir, it=item: self._share_one(d, it))
@@ -4623,14 +4635,15 @@ class PetSpaceWindow(QWidget):
                                        write_pet_persona)
         entry = resolve_persona(load_agent_config(), sku, stem)
         dlg = PersonaDialog(self, old, str(entry.get("persona") or ""),
-                            sku, stem)
+                            sku, stem, str(entry.get("story") or ""))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        new, persona = dlg.values()
+        new, persona, story = dlg.values()
         if new != old and not self.owner._rename_pet(out_dir, item, new):
             return
         try:
-            write_pet_persona(sku, stem, new or stem, persona)
+            write_pet_persona(sku, stem, new or stem, persona,
+                              story=story)
         except OSError as exc:
             self.owner._log(f"[错误] 写入 agent.json 失败：{exc}")
             return
@@ -4957,6 +4970,8 @@ class LaunchUI(QWidget):
         head.addWidget(self.step_label, 1)
         self.btn_help = ui_kit.GhostButton("?")
         self.btn_help.setFixedSize(34, 34)
+        # 固定 34px 时默认 14px 内边距会把「?」裁掉，看起来像个空白圆
+        self.btn_help.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 800;")
         self.btn_help.setToolTip("三步说明与快捷键（F1）")
         self.btn_help.clicked.connect(self._show_help)
         head.addWidget(self.btn_help, 0, Qt.AlignmentFlag.AlignTop)

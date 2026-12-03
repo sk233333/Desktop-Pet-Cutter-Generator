@@ -23,16 +23,18 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog,
 try:
     from .memory_store import (append_memory, clear_memory, delete_entries,
                                list_skus, load_memory, update_entry)
-    from .memory_writer import (clear_episodes, list_episode_files,
-                                load_episodes, save_episodes)
+    from .memory_writer import (clear_episodes, clear_raw, delete_raw_at,
+                                list_episode_files, load_episodes, raw_records,
+                                save_episodes, scope_key)
     from .relation_store import (ensure_relations, familiarity_of, hearts_of,
                                  load_relations, relation_path, save_relations,
                                  set_hearts, source_of, target_key)
 except ImportError:
     from memory_store import (append_memory, clear_memory, delete_entries,
                               list_skus, load_memory, update_entry)
-    from memory_writer import (clear_episodes, list_episode_files,
-                               load_episodes, save_episodes)
+    from memory_writer import (clear_episodes, clear_raw, delete_raw_at,
+                               list_episode_files, load_episodes, raw_records,
+                               save_episodes, scope_key)
     from relation_store import (ensure_relations, familiarity_of, hearts_of,
                                 load_relations, relation_path, save_relations,
                                 set_hearts, source_of, target_key)
@@ -337,6 +339,19 @@ class MemoryWindow(QWidget):
                         load_episodes(sku, stem, kind, other)):
                     rows.append({"kind": kind, "index": index,
                                  "other": other, "entry": entry})
+            # 对话原文：每轮一条，附当时的好感变化；摘要可能还没蒸馏出来
+            for rec in raw_records(scope_key(sku, stem))[-200:]:
+                user = str(rec.get("user") or "")
+                reply = str(rec.get("reply") or "")
+                entry = {
+                    "at": rec.get("at"),
+                    "text": f"我：{user}\n它：{reply}".strip(),
+                    "source": "chat",
+                }
+                if rec.get("affinity"):
+                    entry["affinity"] = rec["affinity"]
+                rows.append({"kind": "raw", "index": -1, "other": "",
+                             "entry": entry})
         rows.sort(key=lambda r: str(r["entry"].get("at") or ""))
         self._rows = rows
         self._entries = [r["entry"] for r in rows]   # 兼容旧引用
@@ -460,6 +475,8 @@ class MemoryWindow(QWidget):
         if kind == "legacy":
             return "[长期]"
         if kind == "owner":
+            return "[摘要]"
+        if kind == "raw":
             return "[对话]"
         if kind == "meeting":
             return "[群聊]"
@@ -481,6 +498,9 @@ class MemoryWindow(QWidget):
                      f"{_stamp(entry.get('at')) or '（无时间）'}", text or "（空）"]
             if source:
                 lines.append(f"  source: {source}")
+            delta = entry.get("affinity")
+            if isinstance(delta, int) and delta:
+                lines.append(f"  好感 {'+' if delta > 0 else ''}{delta}")
             item = QListWidgetItem("\n".join(lines))
             if entry.get("unverified"):
                 item.setForeground(QColor("#9aa3ad"))     # inferred 灰显
@@ -492,7 +512,8 @@ class MemoryWindow(QWidget):
         rows = getattr(self, "_rows", [])
         total = len(rows)
         legacy = sum(1 for r in rows if r.get("kind") == "legacy")
-        episodes = total - legacy
+        raw = sum(1 for r in rows if r.get("kind") == "raw")
+        episodes = total - legacy - raw
         off = "" if self.chk_memory.isChecked() else \
             " · 自动记忆关：勾选上方「自动记忆」后每轮写入"
         if not sku:
@@ -504,11 +525,11 @@ class MemoryWindow(QWidget):
         elif keyword:
             self.status.setText(
                 f"{_display(sku)}：匹配 {shown} / {total} 条"
-                f"（长期 {legacy} · episodes {episodes}）{off}")
+                f"（长期 {legacy} · 原文 {raw} · 摘要 {episodes}）{off}")
         else:
             self.status.setText(
                 f"{_display(sku)}：共 {total} 条"
-                f"（长期 {legacy} · episodes {episodes}），"
+                f"（长期 {legacy} · 原文 {raw} · 摘要 {episodes}），"
                 f"最新的在最后；双击可编辑{off}")
 
     def _toggle_all(self):
@@ -558,6 +579,9 @@ class MemoryWindow(QWidget):
         if not 0 <= picked[0] < len(rows):
             return
         row = rows[picked[0]]
+        if row["kind"] == "raw":
+            self.status.setText("对话原文只读；摘要生成后可双击摘要编辑。")
+            return
         entry = row["entry"]
         text, ok = QInputDialog.getMultiLineText(
             self, "编辑记忆", "内容", str(entry.get("text") or ""))
@@ -598,9 +622,13 @@ class MemoryWindow(QWidget):
         if legacy:
             delete_entries(key, legacy)
         sku, stem = self._split_key(key)
+        raw_ats = [r["entry"].get("at") for r in chosen
+                   if r["kind"] == "raw"]
+        if raw_ats:
+            delete_raw_at(scope_key(sku, stem), raw_ats)
         groups: dict[tuple[str, str], list[int]] = {}
         for row in chosen:
-            if row["kind"] == "legacy":
+            if row["kind"] in ("legacy", "raw"):
                 continue
             groups.setdefault((row["kind"], row["other"]), []).append(
                 row["index"])
@@ -619,11 +647,13 @@ class MemoryWindow(QWidget):
         if QMessageBox.question(
                 self, "清空长期记忆",
                 f"确定删除「{_display(key)}」的全部本地记忆"
-                "（含长期与 episodes）？") \
+                "（含长期、对话原文与摘要）？") \
                 != QMessageBox.StandardButton.Yes:
             return
         sku, stem = self._split_key(key)
         clear_memory(key)
         removed = clear_episodes(sku, stem)
-        self.status.setText(f"已清空：长期记忆 + {removed} 个 episodes 文件。")
+        raw_gone = clear_raw(scope_key(sku, stem))
+        self.status.setText(
+            f"已清空：长期记忆 + {removed} 个摘要文件 + {raw_gone} 条原文。")
         self.reload()

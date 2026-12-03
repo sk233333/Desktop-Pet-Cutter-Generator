@@ -125,13 +125,13 @@ def test_memory_window_aggregates_episodes(tmp_path, monkeypatch):
         texts = [win.list_items.item(i).text()
                  for i in range(win.list_items.count())]
         assert any("[长期]" in t and "主人怕黑" in t for t in texts)
-        assert any("[对话]" in t and "主人喜欢猫" in t for t in texts)
+        assert any("[摘要]" in t and "主人喜欢猫" in t for t in texts)
         # 搜索只保留命中项
         win.ed_search.setText("猫")
         assert win.list_items.count() == 1
         win.ed_search.clear()
         assert "长期 1" in win.status.text()
-        assert "episodes 1" in win.status.text()
+        assert "摘要 1" in win.status.text()
     finally:
         win.close()
 

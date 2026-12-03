@@ -58,12 +58,13 @@ def test_v034_panel_has_chat_and_all_switches():
                  '("用量记录", ("chat", "usage_log")',
                  '("本地 Agent 循环", ("agent", "enabled")',
                  '("多 Agent 配置期", ("multi_agent", "enabled")',
-                 '("云办公", ("cloud", "enabled")'):
+                 '("人设两层", ("persona_v5", "enabled")'):
         assert text in src
     # 没有配置 UI 的三个开关不再占界面；配置键仍可手改 agent.json
     for text in ('("多模型路由", ("routing", "enabled")',
                  '("系统钥匙串", ("chat", "keyring")',
-                 '("语音", ("voice", "enabled")'):
+                 '("语音", ("voice", "enabled")',
+                 '("云办公", ("cloud", "enabled")'):
         assert text not in src
     assert "save_agent_config(cfg)" in src
 

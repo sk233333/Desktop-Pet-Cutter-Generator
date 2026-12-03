@@ -52,7 +52,7 @@ def _card(sku="demo", stem="idle", layers=None) -> dict:
 
 def test_switches_default_and_helpers():
     cfg = cc.load_agent_config("/nonexistent/agent.json")
-    assert pc.persona_v5_enabled(cfg) is False
+    assert pc.persona_v5_enabled(cfg) is True       # 人设两层默认开
     assert rs.relation_enabled(cfg) is False
     assert mw.auto_write_enabled(cfg) is True          # 自动记忆默认开
     assert mw.distill_every(cfg) == 5
@@ -586,3 +586,32 @@ def test_mutual_exposure_uses_only_unlocked_sayable(tmp_path):
     assert "别淋雨" in block
     assert "秘密话" not in block          # 未解锁
     assert "雨夜被丢下" not in block      # unsayable 永不出现
+
+
+# ---------- 对话原文 + 好感 / 人设故事 ----------
+
+def test_raw_record_keeps_affinity_and_can_delete(tmp_path):
+    cfg = {"memory_autowrite": {"enabled": True}}
+    mw.on_turn(cfg, "demo", "idle", "今天好累", "辛苦啦", root=tmp_path,
+               now=1000.0, affinity=1)
+    mw.on_turn(cfg, "demo", "idle", "晚安", "晚安", root=tmp_path, now=1001.0)
+    rows = mw.raw_records("demo__idle", tmp_path)
+    assert [r.get("affinity") for r in rows] == [1, None]
+    assert mw.delete_raw_at("demo__idle", [rows[0]["at"]], tmp_path) == 1
+    assert len(mw.raw_records("demo__idle", tmp_path)) == 1
+    assert mw.clear_raw("demo__idle", tmp_path) == 1
+    assert mw.raw_records("demo__idle", tmp_path) == []
+
+
+def test_persona_story_roundtrip_and_prompt(tmp_path):
+    path = tmp_path / "agent.json"
+    cc.write_pet_persona("demo", "idle", "团子", "话少、慢半拍",
+                         path=path, story="住在旧书店的窗台")
+    entry = cc.resolve_persona(cc.load_agent_config(path), "demo", "idle")
+    assert entry["persona"] == "话少、慢半拍"
+    assert entry["story"] == "住在旧书店的窗台"
+    prompt = cc.build_system_prompt(entry, {})
+    assert "故事背景：住在旧书店的窗台" in prompt
+    cc.write_pet_persona("demo", "idle", "团子", "话少、慢半拍", path=path)
+    entry = cc.resolve_persona(cc.load_agent_config(path), "demo", "idle")
+    assert "story" not in entry

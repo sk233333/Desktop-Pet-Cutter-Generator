@@ -86,7 +86,8 @@ def test_pet_space_uses_persona_button_and_dialog():
     assert "class PersonaDialog(QDialog)" in src
     assert 'QPushButton("人设")' in src
     assert "def _persona_one(self" in src
-    assert "write_pet_persona(sku, stem, new or stem, persona)" in src
+    assert "write_pet_persona(sku, stem, new or stem, persona," in src
+    assert "story=story" in src
     assert 'QPushButton("改名")' not in src
 
 

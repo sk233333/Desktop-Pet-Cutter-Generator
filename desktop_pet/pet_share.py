@@ -33,11 +33,16 @@ SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 MAX_TOTAL = 512 * 1024 * 1024      # 解压后总大小上限，避免 zip 炸弹
 MAX_FILES = 400
 
-DEFAULT_OUT = Path(__file__).resolve().parent / "assets"
+try:
+    from . import user_data
+except ImportError:
+    import user_data
+
+DEFAULT_OUT = user_data.assets_root()
 
 
 def config_root() -> Path:
-    return Path.home() / ".config" / "desktop_pet"
+    return user_data.config_root()
 
 
 def _valid(name) -> bool:

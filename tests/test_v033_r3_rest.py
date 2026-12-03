@@ -162,11 +162,11 @@ def test_v033_key_source_none_when_all_off(monkeypatch):
 def test_v033_pet_window_menus_and_handlers_are_wired():
     src = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
     assert "用量统计…" in src
-    assert "密钥来源…" in src
+    # 菜单里的「密钥来源…」已按需求移除；检查函数保留在 secrets_store 内部
+    assert "密钥来源…" not in src
     assert "def _open_usage_panel" in src
-    assert "def _open_key_sources" in src
+    assert "def _open_key_sources" not in src
     assert "ledger_lines()" in src
-    assert "key_source_report(" in src
 
 
 def test_v033_chat_worker_records_usage():

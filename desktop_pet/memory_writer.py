@@ -148,7 +148,7 @@ def _append_jsonl(path: Path, payload: dict) -> bool:
 
 
 def append_raw(sku, stem="", peer="owner", user="", reply="",
-               now=None, root=None) -> bool:
+               now=None, root=None, affinity=0) -> bool:
     """每轮 0 调用追加对方最后一句 + 自己最终回复；空内容不写。"""
     scope = scope_key(sku, stem)
     if not valid_sku(sku):
@@ -160,6 +160,8 @@ def append_raw(sku, stem="", peer="owner", user="", reply="",
                                   time.localtime(now)),
               "scope": scope, "peer": str(peer or "owner")[:80],
               "user": user, "reply": reply}
+    if affinity:
+        record["affinity"] = int(affinity)
     return _append_jsonl(raw_path(now, root), record)
 
 
@@ -205,6 +207,63 @@ def recent_raw(scope, limit: int, root=None) -> list[dict]:
 
 def count_raw(scope, root=None) -> int:
     return len(raw_records(scope, root))
+
+
+def delete_raw_at(scope, ats, root=None) -> int:
+    """按 ``at`` 时间戳删原文行；返回删除条数。"""
+    targets = {str(a) for a in ats if a}
+    if not targets:
+        return 0
+    folder = (Path(root) if root else default_root()) / ".raw"
+    try:
+        files = sorted(p for p in folder.iterdir() if p.suffix == ".jsonl")
+    except OSError:
+        return 0
+    removed = 0
+    for path in files:
+        rows = _read_jsonl(path)
+        keep = [r for r in rows
+                if not (str(r.get("scope") or "") == str(scope)
+                        and str(r.get("at") or "") in targets)]
+        if len(keep) == len(rows):
+            continue
+        removed += len(rows) - len(keep)
+        try:
+            if keep:
+                path.write_text(
+                    "".join(json.dumps(r, ensure_ascii=False) + "\n"
+                            for r in keep), encoding="utf-8")
+            else:
+                path.unlink()
+        except OSError:
+            pass
+    return removed
+
+
+def clear_raw(scope, root=None) -> int:
+    """清空该 scope 的原文记录；返回删除条数。"""
+    folder = (Path(root) if root else default_root()) / ".raw"
+    try:
+        files = sorted(p for p in folder.iterdir() if p.suffix == ".jsonl")
+    except OSError:
+        return 0
+    removed = 0
+    for path in files:
+        rows = _read_jsonl(path)
+        keep = [r for r in rows if str(r.get("scope") or "") != str(scope)]
+        if len(keep) == len(rows):
+            continue
+        removed += len(rows) - len(keep)
+        try:
+            if keep:
+                path.write_text(
+                    "".join(json.dumps(r, ensure_ascii=False) + "\n"
+                            for r in keep), encoding="utf-8")
+            else:
+                path.unlink()
+        except OSError:
+            pass
+    return removed
 
 
 def _normalize_item(raw, now=None) -> dict | None:
@@ -632,11 +691,11 @@ def maybe_distill(sku, stem="", kind="owner", other="", provider=None,
 
 def on_turn(cfg, sku, stem="", user="", reply="", peer="owner",
             kind="owner", other="", provider=None, now=None,
-            root=None) -> int:
+            root=None, affinity=0) -> int:
     """单轮入口：开关关时零写盘、零调用。"""
     if not auto_write_enabled(cfg):
         return 0
-    append_raw(sku, stem, peer, user, reply, now, root)
+    append_raw(sku, stem, peer, user, reply, now, root, affinity)
     if provider is None:
         return 0
     return maybe_distill(sku, stem, kind, other, provider,

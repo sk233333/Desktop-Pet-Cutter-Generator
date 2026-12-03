@@ -17,7 +17,12 @@ from pathlib import Path
 from completers.base import ChangeSet, PathGuardError, Report, apply_patch, guard_paths
 from manifest_io import SCHEMA_VERSION, validate_manifest, v1_to_v2
 
-ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+try:
+    from .user_data import assets_root
+except ImportError:
+    from user_data import assets_root
+
+ASSETS_DIR = assets_root()
 MANIFEST_NAME = "manifest.json"
 
 

@@ -143,3 +143,10 @@ def test_import_rejects_unsafe_path(tmp_path):
         pet_share.import_pet(zip_path, out_root=tmp_path / "a",
                              root=tmp_path / "c")
     assert not (tmp_path / "a").exists()
+
+
+def test_default_output_follows_user_data_dir():
+    import pet_share
+    import user_data
+    assert pet_share.DEFAULT_OUT == user_data.assets_root()
+    assert pet_share.config_root() == user_data.config_root()

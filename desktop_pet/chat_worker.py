@@ -24,8 +24,8 @@ try:
     from .memory_store import append_memory
     from .persona_card import guard_reply, persona_block
     from .persona_context import context_blocks
-    from .relation_store import (apply_familiarity, ensure_relations,
-                                 hearts_of, load_relations,
+    from .relation_store import (apply_affinity_delta, apply_familiarity,
+                                 ensure_relations, hearts_of, load_relations,
                                  relation_enabled, save_relations)
     from . import memory_writer
     from .usage_meter import record_usage
@@ -274,16 +274,23 @@ class ChatWorker(QThread):
                 append_memory(pet_key(self.sku, self.stem), remember)
             except Exception:          # noqa: BLE001 —— 记忆失败不影响气泡
                 pass
+        affinity_delta = 0
         try:
             if relation_enabled(self.cfg):
                 data = ensure_relations(self.sku, self.stem)
-                if apply_familiarity(data, "owner", 1):
+                changed = apply_familiarity(data, "owner", 1)
+                # 每轮聊天给 1 点好感（事件驱动；上限与来源由 relation_store 管）
+                if apply_affinity_delta(data, "owner", 1):
+                    changed = True
+                    affinity_delta = 1
+                if changed:
                     save_relations(data)
         except Exception:              # noqa: BLE001 —— 关系失败不影响气泡
             pass
         try:
             memory_writer.on_turn(
                 self.cfg, self.sku, self.stem, user, text,
+                affinity=affinity_delta,
                 provider=self._distill if memory_writer.auto_write_enabled(
                     self.cfg) else None)
         except Exception:              # noqa: BLE001 —— 记忆失败不影响气泡

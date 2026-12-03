@@ -1901,39 +1901,6 @@ class PetWindow(QWidget):
             self, "用量统计",
             "\n".join(lines) + "\n\n只按类别估算，不含正文 / URL / key / 图名。")
 
-    def _open_key_sources(self):
-        """密钥来源检查：只显示来源与可用性，不显示 key 内容。"""
-        try:
-            from .chat_contract import load_agent_config
-            from .secrets_store import key_source_report
-        except ImportError:
-            from chat_contract import load_agent_config
-            from secrets_store import key_source_report
-        rep = key_source_report(load_agent_config())
-        names = {"env": "环境变量", "keyring": "系统钥匙串",
-                 "file": "0600 文件", "ai_motion": "AI 生成接口本地 key",
-                 "none": "未找到"}
-        if not rep["key_file"]:
-            file_state = "未配置"
-        elif rep["key_file_ok"]:
-            file_state = "可用"
-        else:
-            file_state = "路径不可用或权限不是 0600"
-        lines = [
-            f"环境变量 {rep['env_name']}："
-            f"{'已设置' if rep['env_set'] else '未设置'}",
-            f"系统钥匙串：{'已启用' if rep['keyring_enabled'] else '关闭'}"
-            f"（{'可用' if rep['keyring_available'] else '未安装'}）",
-            f"0600 文件：{file_state}",
-            f"AI 生成接口 key："
-            f"{'已保存' if rep.get('ai_motion_key') else '无'}",
-            f"当前来源：{names.get(rep['source'], '未找到')}",
-            "",
-            "优先级：环境变量 → 钥匙串 → 0600 文件 → AI 接口本地 key；"
-            "本对话框不显示 key 内容。",
-        ]
-        QMessageBox.information(self, "密钥来源", "\n".join(lines))
-
     # ---------- AI 对话（A1） ----------
     def _chat_busy(self) -> bool:
         """AI 对话占用的窗口：请求中 / 气泡展示 / 说话中。
@@ -2308,8 +2275,6 @@ class PetWindow(QWidget):
         act_memory.setToolTip("查看 / 编辑 / 删除这只桌宠的本地长期记忆")
         act_usage = menu.addAction("用量统计…（默认关）")
         act_usage.setToolTip("只显示类别与估算 token；不含正文 / URL / key / 图名")
-        act_keys = menu.addAction("密钥来源…")
-        act_keys.setToolTip("只检查环境变量 / 钥匙串 / 0600 文件，不显示 key 内容")
         menu.addSeparator()
 
         # 动画相关的开关与参数收进二级菜单，右键菜单只保留一个入口
@@ -2389,8 +2354,6 @@ class PetWindow(QWidget):
             self._asr_prompt()
         elif act is not None and act == act_usage:
             self._open_usage_panel()
-        elif act is not None and act == act_keys:
-            self._open_key_sources()
         elif act == act_pause:
             self.paused = not self.paused
             self.update()
