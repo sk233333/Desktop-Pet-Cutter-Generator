@@ -4768,6 +4768,7 @@ class LaunchUI(QWidget):
                 self.restoreGeometry(geo)
             except TypeError:
                 pass
+        self._fit_window_on_screen()
         self._last_dir = str(self._settings.value("ui/last_dir") or "")
         self._running = False
         self._image_path: str = ""
@@ -5543,6 +5544,23 @@ class LaunchUI(QWidget):
     def _drop_tool_dialog(self, dlg):
         self._tool_dialogs = [d for d in self._tool_dialogs if d is not dlg]
         self._sync_pet_visibility()
+
+    def _fit_window_on_screen(self):
+        """恢复的几何若不在任何屏幕上（拔掉外接屏/改分辨率），拉回主屏居中。"""
+        rect = self.frameGeometry()
+        for screen in QApplication.screens():
+            inter = screen.availableGeometry().intersected(rect)
+            if inter.width() >= 160 and inter.height() >= 120:
+                return
+        scr = QApplication.primaryScreen()
+        if scr is None:
+            return
+        g = scr.availableGeometry()
+        w = max(self.minimumWidth(), min(self.width(), g.width() - 40))
+        h = max(self.minimumHeight(), min(self.height(), g.height() - 60))
+        self.resize(w, h)
+        self.move(g.x() + (g.width() - w) // 2,
+                  g.y() + (g.height() - h) // 2)
 
     def closeEvent(self, event):
         """关主窗口前先收掉非模态工具窗，避免它们把程序挂在后台。"""

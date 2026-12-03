@@ -32,6 +32,7 @@ COLORS = {
 }
 
 RADIUS = {"card": 22, "button": 14, "input": 12}
+SPACE = {"page": 20, "card": 16, "gap": 10}
 
 _QSS_TEMPLATE = """
 QToolTip {
@@ -81,40 +82,51 @@ QLabel#dialogSub {
     font-size: 12px;
 }
 QPushButton#primary {
-    background: @primary@;
+    background: @warm@;
     color: @panel@;
-    border: 0;
-    border-radius: @r_button@;
+    border: 2px solid #f29a3f;
+    border-radius: 16px;
     padding: 8px 18px;
     font-weight: 700;
 }
 QPushButton#primary:hover {
-    background: #79d9c6;
+    background: #ffa445;
+    border-color: #e98c2f;
 }
 QPushButton#primary:pressed {
-    background: #56bda8;
+    background: #f79736;
 }
 QPushButton#primary:disabled {
-    background: #d7ece7;
-    color: #ffffff;
+    background: #ffe2c2;
+    border-color: #ffd4a8;
+    color: #fffaf2;
 }
 QPushButton#ghost {
     background: @panel@;
-    color: @text_soft@;
-    border: 1px solid @line@;
-    border-radius: @r_button@;
+    color: #4a5568;
+    border: 2px solid #e3ecf9;
+    border-radius: 16px;
     padding: 8px 16px;
+    font-weight: 600;
 }
 QPushButton#ghost:hover {
-    background: @panel_soft@;
-    border-color: @primary@;
-    color: @primary_dark@;
+    background: #f3fbff;
+    border-color: #b9ddf6;
+}
+QPushButton#ghost:pressed {
+    background: #e8f5ff;
+    border-color: #a6d1ef;
+}
+QPushButton#ghost:disabled {
+    color: #b9c2d0;
+    background: #f8fafd;
+    border-color: #eef2f8;
 }
 QPushButton#danger {
     background: @danger_soft@;
     color: @danger@;
-    border: 1px solid #f6d3cf;
-    border-radius: @r_button@;
+    border: 2px solid #f8dad6;
+    border-radius: 16px;
     padding: 8px 16px;
     font-weight: 700;
 }
@@ -125,7 +137,7 @@ QPushButton#danger:hover {
 QFrame#card {
     background: @panel@;
     border: 1px solid @line@;
-    border-radius: @r_card@;
+    border-radius: 22px;
 }
 QLabel#stepIdle {
     color: @muted@;
@@ -172,8 +184,7 @@ def qss() -> str:
     out = _QSS_TEMPLATE
     for key, value in COLORS.items():
         out = out.replace(f"@{key}@", value)
-    out = out.replace("@r_card@", str(RADIUS["card"]))
-    return out.replace("@r_button@", str(RADIUS["button"]))
+    return out
 
 
 def apply(app) -> None:
