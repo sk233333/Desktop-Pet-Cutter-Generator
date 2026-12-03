@@ -68,6 +68,9 @@ import ui_kit  # noqa: E402
 
 SKIP = object()
 
+# 可拖入的图片后缀：主窗口和画布共用
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
 # 眼睛处理档位：当前档位下拉框与时间轴单元格共用这套取值
 EYE_LEVELS = (
     ("自动判定（按眼睛层级）", "auto"),
@@ -2482,8 +2485,12 @@ class PetPreview:
 
 
 class ImageCanvas(QGraphicsView):
+    # 画布拦下了 Qt 的拖放事件，不转发的话主窗口收不到「拖图进来」
+    image_dropped = pyqtSignal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.accept_image_drop = False   # 只有主界面打开，避免影响其它用画布的地方
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         # 缩放锚点由 zoom_by 自己算（见那里注释），这里关掉 QGraphicsView 的
@@ -3229,6 +3236,40 @@ class ImageCanvas(QGraphicsView):
         self.pix_item.setPos(self._grav_x, self._grav_y)
         self._sync_table_cursor()
         return True
+
+    # ---------- 拖入图片 ----------
+    def _dropped_image(self, mime) -> str:
+        """从拖放数据里取第一个本地图片路径；不接受时返回空串。"""
+        if not self.accept_image_drop or mime is None or not mime.hasUrls():
+            return ""
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            path = url.toLocalFile()
+            if Path(path).suffix.lower() in IMAGE_SUFFIXES:
+                return path
+        return ""
+
+    def dragEnterEvent(self, event):
+        if self._dropped_image(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            # 不能交给 QGraphicsView 默认处理：它会无条件接受拖放
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if self._dropped_image(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        path = self._dropped_image(event.mimeData())
+        if path:
+            event.acceptProposedAction()
+            self.image_dropped.emit(path)
+        else:
+            event.ignore()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -4864,6 +4905,9 @@ class LaunchUI(QWidget):
 
         self.canvas = ImageCanvas()
         self.canvas.setMinimumWidth(320)
+        # 画布占了大半窗口，拖图多半落在它上面：打开接收并转回主窗口
+        self.canvas.accept_image_drop = True
+        self.canvas.image_dropped.connect(self._load_image)
         # 眼眶标注时闭合/撤销一只眼，时间轴跟着实时长/缩一行
         self.canvas.eye_rows_hook = self._on_eye_rows_changed
 
@@ -5569,6 +5613,10 @@ class LaunchUI(QWidget):
     def _load_image(self, path: str):
         if not path or not Path(path).is_file():
             return
+        # 抠图 / 标注流程还在跑时换图，会让流程最后写回上一张图的结果
+        if self._running:
+            self._log("[提示] 任务进行中，先完成或取消再换图")
+            return
         self._last_dir = str(Path(path).parent)
         self._image_path = path
         self.lbl_image.setText(Path(path).name)
@@ -5598,13 +5646,11 @@ class LaunchUI(QWidget):
             self._log(f"[错误] 读图失败：{exc}")
 
     # ---------- 拖拽 / 帮助 ----------
-    _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-
     def dragEnterEvent(self, event):
         mime = event.mimeData()
         urls = mime.urls() if mime.hasUrls() else []
         if any(u.isLocalFile()
-               and Path(u.toLocalFile()).suffix.lower() in self._IMAGE_SUFFIXES
+               and Path(u.toLocalFile()).suffix.lower() in IMAGE_SUFFIXES
                for u in urls):
             event.acceptProposedAction()
         else:
@@ -5615,7 +5661,7 @@ class LaunchUI(QWidget):
             if not url.isLocalFile():
                 continue
             path = url.toLocalFile()
-            if Path(path).suffix.lower() in self._IMAGE_SUFFIXES:
+            if Path(path).suffix.lower() in IMAGE_SUFFIXES:
                 self._load_image(path)
                 event.acceptProposedAction()
                 return

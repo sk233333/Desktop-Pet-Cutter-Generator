@@ -19,18 +19,20 @@ jobs:
           pip install PyQt6 opencv-python pillow numpy pymatting pyinstaller
 
       - name: Build DesktopPet
+        # windows-latest 默认 shell 是 pwsh，^ 不是续行符，这里显式用 bash
+        shell: bash
         run: |
-          pyinstaller --noconfirm --clean --onedir --windowed ^
-            --name DesktopPet ^
-            --paths desktop_pet ^
-            --add-data "desktop_pet/ui_assets;ui_assets" ^
-            --add-data "desktop_pet/effect_table.json;." ^
-            --add-data "desktop_pet/manifest.schema.json;." ^
-            --collect-submodules completers ^
-            --collect-all pymatting ^
-            --exclude-module torch ^
-            --exclude-module matplotlib ^
-            --exclude-module tkinter ^
+          python -m PyInstaller --noconfirm --clean --onedir --windowed \
+            --name DesktopPet \
+            --paths desktop_pet \
+            --add-data "desktop_pet/ui_assets;ui_assets" \
+            --add-data "desktop_pet/effect_table.json;." \
+            --add-data "desktop_pet/manifest.schema.json;." \
+            --collect-submodules completers \
+            --collect-all pymatting \
+            --exclude-module torch \
+            --exclude-module matplotlib \
+            --exclude-module tkinter \
             desktop_pet/launch.py
 
       - name: Upload portable folder
