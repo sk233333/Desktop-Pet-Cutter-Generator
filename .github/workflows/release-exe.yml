@@ -1,6 +1,6 @@
 name: release-windows-exe
 
-# 推 v* 标签时自动构建 Windows 包，并作为附件发到 GitHub Release
+# 推 v* 标签时自动构建 Windows / Linux 两个包，并作为附件发到 GitHub Release
 on:
   push:
     tags:
@@ -10,8 +10,18 @@ permissions:
   contents: write   # 创建 Release / 上传附件需要
 
 jobs:
-  build-and-release:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: DesktopPet-windows
+            sep: ";"        # PyInstaller --add-data 在 Windows 用分号
+          - os: ubuntu-latest
+            artifact: DesktopPet-linux
+            sep: ":"        # Linux / macOS 用冒号
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,25 +41,49 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onedir --windowed \
             --name DesktopPet \
             --paths desktop_pet \
-            --add-data "desktop_pet/ui_assets;ui_assets" \
-            --add-data "desktop_pet/effect_table.json;." \
-            --add-data "desktop_pet/manifest.schema.json;." \
+            --add-data "desktop_pet/ui_assets${{ matrix.sep }}ui_assets" \
+            --add-data "desktop_pet/effect_table.json${{ matrix.sep }}." \
+            --add-data "desktop_pet/manifest.schema.json${{ matrix.sep }}." \
             --collect-submodules completers \
             --collect-all pymatting \
             --exclude-module torch \
+            --exclude-module torchvision \
             --exclude-module matplotlib \
             --exclude-module tkinter \
+            --exclude-module transformers \
+            --exclude-module onnxruntime \
+            --exclude-module pandas \
+            --exclude-module babel \
             desktop_pet/launch.py
 
-      - name: Zip portable folder
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path dist/DesktopPet -DestinationPath "DesktopPet-${{ github.ref_name }}-windows.zip"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf "DesktopPet-${{ github.ref_name }}-linux-x86_64.tar.gz" -C dist DesktopPet
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: DesktopPet-${{ github.ref_name }}-*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
-          files: "DesktopPet-${{ github.ref_name }}-windows.zip"
+          files: assets/*
           generate_release_notes: true
           fail_on_unmatched_files: true
           draft: false

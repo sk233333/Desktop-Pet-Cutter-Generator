@@ -31,8 +31,13 @@ jobs:
             --collect-submodules completers \
             --collect-all pymatting \
             --exclude-module torch \
+            --exclude-module torchvision \
             --exclude-module matplotlib \
             --exclude-module tkinter \
+            --exclude-module transformers \
+            --exclude-module onnxruntime \
+            --exclude-module pandas \
+            --exclude-module babel \
             desktop_pet/launch.py
 
       - name: Upload portable folder
