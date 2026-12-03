@@ -64,7 +64,11 @@ def _ai_motion_key(cfg) -> str:
     避免把另一套服务的 key 发到当前地址。
     """
     name = key_env_name(cfg)
-    path = Path(__file__).with_name("ai_motion.json")
+    try:
+        from .user_data import resolve_config
+    except ImportError:
+        from user_data import resolve_config
+    path = resolve_config("ai_motion.json")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

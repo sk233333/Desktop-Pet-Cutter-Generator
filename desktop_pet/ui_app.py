@@ -5501,7 +5501,7 @@ class LaunchUI(QWidget):
         row1 = QHBoxLayout()
         row1.addWidget(QLabel("SKU"))
         self.ed_sku = QLineEdit("custom")
-        self.ed_sku.setToolTip("素材输出到 desktop_pet/assets/<SKU>/")
+        self.ed_sku.setToolTip("素材输出到用户数据目录的 assets/<SKU>/（升级不丢）")
         row1.addWidget(self.ed_sku)
         grid.addLayout(row1)
         row2 = QHBoxLayout()
@@ -8433,6 +8433,8 @@ class LaunchUI(QWidget):
 
 def run_ui():
     prefer_xcb()   # 必须在 QApplication 之前决定平台插件
+    from user_data import ensure_migrated
+    ensure_migrated()      # 单独运行 ui_app 时也先迁移旧数据
     app = QApplication.instance() or QApplication(sys.argv[:1])
     theme.apply(app)
     win = LaunchUI()

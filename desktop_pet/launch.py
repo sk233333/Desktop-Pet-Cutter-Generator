@@ -891,7 +891,7 @@ def main():
     ap.add_argument("--name", default=None, help="素材文件名（默认由图片名生成）")
     ap.add_argument("--source-dir", type=Path, default=DEFAULT_CANON)
     ap.add_argument("--out-dir", type=Path, default=None,
-                    help="输出目录，默认 desktop_pet/assets/<sku>")
+                    help="输出目录，默认用户数据目录下的 assets/<sku>")
     ap.add_argument("--size", type=int, default=512, help="最长边像素（默认 512）")
     ap.add_argument("--height", type=int, default=0, help="桌宠显示高度，0 用 manifest 值")
     ap.add_argument("--no-launch", action="store_true", help="只生成素材，不启动窗口")
@@ -919,6 +919,8 @@ def main():
         return
 
     given = {a.split("=", 1)[0] for a in sys.argv[1:] if a.startswith("--")}
+    from user_data import ensure_migrated
+    ensure_migrated()      # 旧版数据在程序目录里，先一次性补到用户目录
     use_cli = args.cli or (not args.ui and bool(given & CLI_FLAGS))
     if not use_cli:
         from ui_app import run_ui

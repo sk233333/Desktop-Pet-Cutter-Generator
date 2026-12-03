@@ -275,7 +275,7 @@ def test_aig_no_weights_no_new_deps():
         "dataclasses", "datetime", "re", "sys", "numpy", "cv2", "PIL",
         "rembg",                     # 本地可选依赖：惰性导入，CI 不装
         "ai_generate_contract", "ai_generate_provider", "upgrade_core",
-        "completers",
+        "completers", "user_data",   # 仅标准库：用户目录路径解析
     }
     for name in ("ai_generate_contract.py", "ai_generate_provider.py",
                  "ai_generate_adapter.py"):

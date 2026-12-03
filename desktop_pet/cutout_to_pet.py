@@ -7,7 +7,7 @@
     <stem>_mask.png     物体掩膜
     <stem>.json         可选，含 mm_per_px_canon
 
-输出（desktop_pet/assets/<sku>/）：
+输出（~/.local/share/desktop_pet/assets/<sku>/，可用 DESKTOP_PET_DATA_DIR 覆盖）：
     <stem>.png          带 alpha 的透明 PNG（已裁边、缩放到 --size）
     <stem>.webp         同等内容的无损 WebP（体积更小，QMovie 可直接播）
     <stem>_preview.png  棋盘格合成预览（仅 --preview 时生成）
@@ -41,9 +41,10 @@ import numpy as np
 from PIL import Image
 
 from manifest_io import read_manifest, v1_item_to_v2
+from user_data import assets_root, ensure_migrated
 
 DEFAULT_CANON = Path(__file__).resolve().parent / "source"
-DEFAULT_OUT = Path(__file__).resolve().parent / "assets"
+DEFAULT_OUT = assets_root()
 
 
 def load_mask(path: Path, shape, src_bgr=None) -> np.ndarray:
@@ -645,7 +646,7 @@ def main():
     ap = argparse.ArgumentParser(description="白底抠图 -> 桌宠透明素材包")
     ap.add_argument("--sku", required=True, help="SKU 名，对应 desktop_pet/source/<sku>/")
     ap.add_argument("--canon-dir", type=Path, default=DEFAULT_CANON, help="抠图源根目录")
-    ap.add_argument("--out-dir", type=Path, default=None, help="输出目录，默认 desktop_pet/assets/<sku>")
+    ap.add_argument("--out-dir", type=Path, default=None, help="输出目录，默认用户数据目录下的 assets/<sku>")
     ap.add_argument("--stem", default=None, help="只处理指定 stem（不带 .png）")
     ap.add_argument("--size", type=int, default=512, help="最长边像素，0=保持原尺寸（默认 512）")
     ap.add_argument("--edge-px", type=int, default=4, help="matting 未知带宽度（默认 4px）")
@@ -653,6 +654,7 @@ def main():
     ap.add_argument("--no-matting", action="store_true", help="禁用 pymatting，强制走回退路径")
     ap.add_argument("--preview", action="store_true", help="额外输出棋盘格预览图")
     args = ap.parse_args()
+    ensure_migrated()      # 旧版 assets 在程序目录里，先补到用户目录
 
     canon = args.canon_dir / args.sku
     if not canon.is_dir():

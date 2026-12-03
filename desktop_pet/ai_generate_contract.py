@@ -73,7 +73,11 @@ class AIGenCandidate:
 
 
 def default_config_path() -> Path:
-    return Path(__file__).with_name("ai_generate.json")
+    try:
+        from .user_data import resolve_config
+    except ImportError:
+        from user_data import resolve_config
+    return resolve_config("ai_generate.json")
 
 
 def load_config(path=None) -> AIGenConfig:

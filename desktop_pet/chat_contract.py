@@ -343,8 +343,15 @@ def retry_attempts(cfg: dict, limit: int = 2) -> int:
 
 
 def load_agent_config(path=None) -> dict:
-    """读 `desktop_pet/agent.json`；缺失或损坏时返回「关闭」配置，不抛异常。"""
-    p = Path(path) if path else Path(__file__).with_name("agent.json")
+    """读用户目录的 agent.json；缺失或损坏时返回「关闭」配置，不抛异常。"""
+    if path:
+        p = Path(path)
+    else:
+        try:
+            from .user_data import resolve_config
+        except ImportError:
+            from user_data import resolve_config
+        p = resolve_config("agent.json")
     cfg = {"chat": dict(_DEFAULT_CHAT), "provider": "", "profiles": {},
            "skus": {}, "agent": {}, "voice": {}, "cloud": {},
            "multi_agent": {}, "weights": {}, "routing": {}, "mcp": {},
@@ -797,7 +804,14 @@ def save_agent_config(cfg: dict, path=None) -> Path:
 
     只应在用户显式切换开关时调用；不写密钥，只写 key_env 等配置。
     """
-    p = Path(path) if path else Path(__file__).with_name("agent.json")
+    if path:
+        p = Path(path)
+    else:
+        try:
+            from .user_data import config_root
+        except ImportError:
+            from user_data import config_root
+        p = config_root() / "agent.json"
     current = {}
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))

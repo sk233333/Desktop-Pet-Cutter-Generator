@@ -99,7 +99,11 @@ class AIMotionProposal:
 
 
 def default_config_path() -> Path:
-    return Path(__file__).with_name("ai_motion.json")
+    try:
+        from .user_data import resolve_config
+    except ImportError:
+        from user_data import resolve_config
+    return resolve_config("ai_motion.json")
 
 
 def load_config(path=None) -> AIMotionConfig:
