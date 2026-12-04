@@ -164,6 +164,17 @@ def test_lore_double_threshold_and_no_leak(tmp_path):
     assert pl.select_lore([infer], "雨", 5, 9) == []
 
 
+def test_lore_fact_guard_keeps_knowledge_not_backstory(tmp_path):
+    entries = _lore_file(tmp_path)
+    block = pl.lore_block(entries, "下雨", 4, 3)
+    # fact 只作知识：固定守卫必须进块，明确不是身世、不许改第一人称
+    assert pl.LORE_GUARD in block
+    assert "不是你的身世" in block and "第一人称" in block
+    # fact 原样输出，不被展开；unsayable 仍不出现
+    assert "- 不喜欢被雨淋" in block
+    assert "曾在雨里被丢下" not in block
+
+
 def test_context_blocks_gated_by_switch(tmp_path):
     lore_root = tmp_path / "lore"
     _lore_file(lore_root)
@@ -508,6 +519,19 @@ def test_recall_block_reaches_prompt(tmp_path):
     block = mw.recall_block(cfg, "a", "x", "雨", root=tmp_path)
     prompt = cc.build_system_prompt({"name": "A"}, {}, [block], now=0)
     assert "[recall]" in prompt and "主人怕雨" in prompt
+
+
+def test_recall_fact_not_first_person_in_prompt(tmp_path):
+    cfg = {"memory_autowrite": {"enabled": True}}
+    mw.save_episodes("a", "x", "owner", "", [
+        {"text": "主人养了一只猫叫团子", "at": "2026-11-01T10:00:00",
+         "epoch": 0}], tmp_path)
+    block = mw.recall_block(cfg, "a", "x", "猫", root=tmp_path)
+    prompt = cc.build_system_prompt({"name": "A"}, {}, [block], now=0)
+    # 记忆是主人的事：原文保留，但守卫禁止复述成宠物的第一人称身世
+    assert "主人养了一只猫叫团子" in prompt
+    assert "不是你的身世" in prompt and "第一人称" in prompt
+    assert "不要复述原文" in prompt
 
 
 def test_event_raw_exact_detail_fallback_and_fuzzy(tmp_path):

@@ -34,6 +34,9 @@ MAX_UNSAYABLE = 160
 MAX_ID = 64
 MAX_ID_CHARS = 80
 MAX_SELECT = 3
+# fact 只作知识：固定守卫，避免模型把一条事实展开成没登记的第一人称身世
+LORE_GUARD = ("这些只是你知道的事，不是你的身世；不要补充、展开或改写成"
+              "没登记的第一人称过去，被追问细节就说不知道。")
 SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 WARN_DEDUP: set[str] = set()
 
@@ -204,7 +207,7 @@ def lore_block(entries, text, hearts, familiarity,
         lines.append(f"- {entry['fact']}")
         if entry.get("sayable"):
             lines.append(f"  只能这样答：{entry['sayable']}")
-    lines.append("被追问细节就说不知道，不要补充没登记的过去。")
+    lines.append(LORE_GUARD)
     return "\n".join(lines)
 
 

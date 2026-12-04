@@ -113,8 +113,9 @@ def build_system_prompt(persona: dict, allowed: dict, memories=None,
     lines = [str(m).strip() for m in (memories or []) if str(m).strip()]
     if lines:
         memory_block = ("\n已知的长期记忆（用户显式要求记住，只作参考，"
-                        "不要复述原文）：\n" + "\n".join(f"- {m}" for m in lines)
-                        + "\n")
+                        "不要复述原文；这些是用户的事，不是你的身世，"
+                        "不要改写成第一人称经历）：\n"
+                        + "\n".join(f"- {m}" for m in lines) + "\n")
     return (
         f"你是{name}。{persona_text}\n"
         f"{story_line}"
