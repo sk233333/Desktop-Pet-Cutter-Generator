@@ -3291,13 +3291,11 @@ class ImageCanvas(QGraphicsView):
         return True
 
     def _drag_pet(self, event):
-        """拖动桌宠：可以左右挪到平台任意位置，往上拎；最低停在平台面。"""
+        """拖动桌宠：拖到哪跟到哪，往上拎；最低停在平台面。"""
         if not self._hand_drag:
             return False
         p = self.mapToScene(event.position().toPoint())
-        w = self._base_pixmap.width() if self._base_pixmap else 320.0
-        lim = self._plat_w / 2.0 + w * 0.8    # 能拖出平台边缘，松手再掉回去
-        x = max(-lim, min(lim, p.x() + self._hand_dx))
+        x = p.x() + self._hand_dx
         y = min(0.0, p.y() + self._hand_dy)
         now = time.monotonic()
         dt = max(1e-3, now - self._hand_prev_t)
