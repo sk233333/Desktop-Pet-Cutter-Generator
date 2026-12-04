@@ -2603,6 +2603,44 @@ class ImageCanvas(QGraphicsView):
             "border: 2px dashed #cfe3f5; border-radius: 18px; padding: 18px;")
         self.empty_hint.show()
 
+        # 小桌子打开时，画布右下角浮一条「桌长」滑杆；最右 = 整个窗口宽度
+        self.plat_changed = None
+        self.plat_bar = QWidget(self.viewport())
+        self.plat_bar.setAttribute(
+            Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.plat_bar.setStyleSheet(
+            "QWidget { background: rgba(255,255,255,235);"
+            " border: 2px solid #e3ecf9; border-radius: 14px; }"
+            "QLabel { color: #58708a; font-weight: 600;"
+            " background: transparent; }"
+            "QSlider::groove:horizontal { height: 6px; background: #e8f2fb;"
+            " border-radius: 3px; }"
+            "QSlider::sub-page:horizontal { background: #62cdb8;"
+            " border-radius: 3px; }"
+            "QSlider::handle:horizontal { width: 14px; height: 14px;"
+            " margin: -5px 0; border-radius: 7px; background: #ffffff;"
+            " border: 2px solid #56bda8; }")
+        pl_lay = QHBoxLayout(self.plat_bar)
+        pl_lay.setContentsMargins(12, 5, 12, 5)
+        pl_lay.setSpacing(10)
+        pl_cap = QLabel("桌长")
+        self.plat_slider = QSlider(Qt.Orientation.Horizontal)
+        self.plat_slider.setRange(10, 100)
+        self.plat_slider.setSingleStep(5)
+        self.plat_slider.setPageStep(10)
+        self.plat_slider.setFixedWidth(150)
+        self.plat_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.plat_slider.setToolTip("拖动调整小桌子平台长度；最右 = 整个窗口宽度")
+        self.plat_pct = QLabel("60%")
+        self.plat_pct.setFixedWidth(46)
+        self.plat_pct.setAlignment(Qt.AlignmentFlag.AlignRight
+                                   | Qt.AlignmentFlag.AlignVCenter)
+        pl_lay.addWidget(pl_cap)
+        pl_lay.addWidget(self.plat_slider)
+        pl_lay.addWidget(self.plat_pct)
+        self.plat_slider.valueChanged.connect(self._on_plat_slider)
+        self.plat_bar.hide()
+
     # ---------- 选区高亮 ----------
     def show_highlight(self, mask: np.ndarray | None):
         """在桌宠预览上高亮一块选区（mask 与素材同尺寸，裁切图坐标）。
@@ -2673,6 +2711,7 @@ class ImageCanvas(QGraphicsView):
         self._scene.setSceneRect(0, 0, w, h)
         self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._sync_table_cursor()
+        self._show_plat_bar(False)
         self.setFocus()
         self._zoom_notify()
 
@@ -2996,12 +3035,52 @@ class ImageCanvas(QGraphicsView):
         except (TypeError, ValueError):
             self._bounce = 0.45
 
+    def _on_plat_slider(self, value: int):
+        """右下角「桌长」滑杆：直接重画平台，并通知外面同步到设置里的数值。"""
+        self.set_plat(value / 100.0)
+        if callable(self.plat_changed):
+            self.plat_changed(value / 100.0)
+
+    def _sync_plat_ui(self, plat: float):
+        """把当前平台比例同步到右下角滑杆（滑杆上限 100% = 整个窗口宽度）。"""
+        slider = getattr(self, "plat_slider", None)
+        if slider is None:
+            return
+        pct = int(round(float(plat) * 100))
+        slider.blockSignals(True)
+        slider.setValue(max(10, min(100, pct)))
+        slider.blockSignals(False)
+        self.plat_pct.setText(f"{pct}%")
+
+    def _place_plat_bar(self):
+        """贴在画布视口右下角；缩放 / 改窗口大小都保持在角落。"""
+        bar = getattr(self, "plat_bar", None)
+        if bar is None or not bar.isVisible():
+            return
+        bar.adjustSize()
+        vp = self.viewport()
+        bar.move(max(8, vp.width() - bar.width() - 16),
+                 max(8, vp.height() - bar.height() - 16))
+
+    def _show_plat_bar(self, on: bool):
+        bar = getattr(self, "plat_bar", None)
+        if bar is None:
+            return
+        if not on:
+            bar.hide()
+            return
+        self._sync_plat_ui(self._plat)
+        bar.show()
+        self._place_plat_bar()      # 先显示再量尺寸，否则拿到的是默认 0,0
+        bar.raise_()
+
     def set_plat(self, plat: float):
         """平台宽度：占画布宽度的比例（0.1 ~ 20.0），世界坐标里定死，不随缩放变。"""
         try:
             v = max(0.1, min(20.0, float(plat)))
         except (TypeError, ValueError):
             v = 0.6
+        self._sync_plat_ui(v)      # 设置面板改了也同步右下角滑杆
         if abs(v - self._plat) < 1e-6:
             return
         self._plat = v
@@ -3030,6 +3109,7 @@ class ImageCanvas(QGraphicsView):
             self.pix_item.setPos(self._grav_x, self._grav_y)
             self._ptimer.start(33)
             self._sync_table_cursor()
+            self._show_plat_bar(True)     # 开桌才给「桌长」滑杆
         else:
             self._clear_table()
             self._plat_w = 0.0
@@ -3043,6 +3123,7 @@ class ImageCanvas(QGraphicsView):
             if not self._pet_rots:
                 self._ptimer.stop()
             self._sync_table_cursor()
+            self._show_plat_bar(False)
         return True
 
     def _drop_dist(self) -> float:
@@ -3289,6 +3370,7 @@ class ImageCanvas(QGraphicsView):
         # 只有还没手动缩放时才重新居中；否则放大后滚动条一出现就被拽回适应大小
         if self.mode == "pet" and self._auto_fit:
             self._center_pet()
+        self._place_plat_bar()        # 桌长滑杆贴着视口右下角
         # 桌子画在世界坐标里，窗口变化只影响镜头，不用重画
 
     # ---------- 标注绘制 ----------
@@ -5069,6 +5151,8 @@ class LaunchUI(QWidget):
         self.canvas.image_dropped.connect(self._load_image)
         # 眼眶标注时闭合/撤销一只眼，时间轴跟着实时长/缩一行
         self.canvas.eye_rows_hook = self._on_eye_rows_changed
+        # 画布右下角「桌长」滑杆改动后，同步回设置里的平台宽度，保存时用同一份值
+        self.canvas.plat_changed = self._on_canvas_plat_changed
 
         # 画布缩放条（滚轮/触控板之外再给一组按钮，眼睛细节好放大看）
         zoom_row = QHBoxLayout()
@@ -7200,6 +7284,18 @@ class LaunchUI(QWidget):
         """时间轴 / 眨眼 / 目光 / 头发改动后立刻刷新中间的桌宠，让改动当场生效。"""
         if not getattr(self, "_running", False) and getattr(self, "_cut", None):
             self._show_pet(animate=True)
+
+    def _on_canvas_plat_changed(self, plat: float):
+        """画布右下角拖了桌长：同步到「动作参数 → 平台宽度」，保存时用同一份值。"""
+        sp = getattr(self, "sp_plat", None)
+        if sp is None:
+            return
+        val = max(10.0, min(100.0, float(plat) * 100.0))
+        if abs(sp.value() - val) < 0.5:
+            return
+        sp.blockSignals(True)
+        sp.setValue(val)
+        sp.blockSignals(False)
 
     def _toggle_table(self):
         """竖条「小桌子」：开启重力，桌宠从桌面上方落下并稳稳站住。"""
