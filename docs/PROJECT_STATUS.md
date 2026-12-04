@@ -14,6 +14,7 @@ baseline:
   head_note: "v0.5.0 文档回执提交；查看当前提交用 git log -1，查看版本用 git describe --tags。"
   tags: 10
   tags_remote: 10
+  correction_2026_12_04: "v0.5.0 tag 现值指向 c583837（tag 对象 a552c372…），a838e88 为其祖先；origin/main = 4f43420；本地 / 远端各 12 个 tag（含 v0.6.0→294d2a2、v0.6.1→123c5c0）。上方 origin_main / head / tags 为 v0.5.0 时点快照，现值以 docs/V0_5_STATUS.md 为准。"
   protected_since: v0.4.0
   protected_hash_algo: sha256
   protected_note: "断言基线是 tests/test_sway_fields.py:_PROTECTED_SHA256（SHA256）；manifest_io.py / manifest.schema.json 于 v0.3（33264c4）按授权重订；expr_state.py 于 7531ff3 恢复零字节保护。c14c92c… 是 git blob SHA-1，不是断言哈希。"
@@ -360,6 +361,9 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 ---
 
 ## 5. 机器可读摘要
+
+> 订正（2026-12-04）：下方 `baseline` 为 2026-12-01 快照；现值见 front-matter
+> `correction_2026_12_04`（`v0.5.0 → c583837`、`origin/main = 4f43420`、本地 / 远端各 12 个 tag）。
 
 ```json
 {

@@ -3,6 +3,9 @@
 > 生成日期：2026-12-01
 > 依据：已提交的 `v0.5.0`（功能提交 `5a79e7c`），代码与测试为准，不描述愿望。
 > 详细功能 ID 与逐条证据见 [PROJECT_STATUS.md](PROJECT_STATUS.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 订正（2026-12-04）：本文件为 v0.5.0 时点快照。`v0.5.0` tag 现指 `c583837`（对象 `a552c372…`），
+> 本地 / 远端各 12 个 tag（含 `v0.6.0 → 294d2a2`、`v0.6.1 → 123c5c0`）；测试、红线与基线口径以
+> [V0_5_STATUS.md](V0_5_STATUS.md) 为准。
 
 ---
 
@@ -20,7 +23,7 @@
 
 | 项 | 当前值 |
 |---|---|
-| 分支状态 | 已提交并推送，`origin/main = a838e88`（功能提交 `5a79e7c`，文档回执 `a838e88`） |
+| 分支状态 | 已提交并推送，`origin/main = 4f43420`（v0.5.0 时点为 `a838e88`；功能提交 `5a79e7c`，文档回执 `a838e88`） |
 | 测试 | `796 passed`（离屏，含 PyQt6 GUI 用例，GUI 60 条） |
 | Qt-free（真干净 venv 实测） | `/tmp/petvenv2`（Python 3.10.12，CI 五包，无 PyQt6；`import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下 `768 passed / 7 skipped / 2 failed`；2 failed 为既有 `test_v032_meeting:776/826`，**C-1 未闭合的原因是实有失败项，不是证据形态**。`PYTHONPATH` 空 PyQt6 包的模拟为 768 / 5 / 2 + 2 collection errors，仅解释 skip 记账差异，非验收口径 |
 | GUI 用例 | 60 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` + `tests/test_v050_gui.py` |
