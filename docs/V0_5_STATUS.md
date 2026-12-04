@@ -7,7 +7,7 @@
 
 ## 1. 一句话
 
-v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层）**、**记忆写回管道**、**双向 0–5 心关系矩阵**；其余全部挂在 v0.4.0 的 `multi_agent_runtime` / `chat_provider` / `playback_gate` / `persona_card` / `memory_store` 上。`arbiter.py` 与保护 7 项零 diff。
+v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层）**、**记忆写回管道**、**双向 0–5 心关系矩阵**；其余全部挂在 v0.4.0 的 `multi_agent_runtime` / `chat_provider` / `playback_gate` / `persona_card` / `memory_store` 上。`arbiter.py` 与 6 项代码零 diff；`.github/workflows` 由 CI 提交新增（见 §4.6）。
 
 ## 2. 版本与提交
 
@@ -48,19 +48,21 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 | 环境 | 结果 | 说明 |
 |---|---|---|
-| 离屏全量（有 PyQt6，HEAD） | `822 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q`；B3 fact 守卫后实测 |
-| 干净 venv（无 PyQt6，HEAD） | `775 passed / 7 skipped / 2 failed`（合计 784） | `/tmp/petvenv2`，CI 五包；上轮真 venv 实测，本批未复测 |
-| 差值 | 上轮配对 `807 − 784 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点；本批离屏增量未在 venv 复测，暂不重算 |
+| 离屏全量（有 PyQt6，HEAD） | `822 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q`；**离屏口径，真 venv 未复测**，不作 C-1 验收 |
+| 干净 venv（无 PyQt6，HEAD） | `775 passed / 7 skipped / 2 failed`（合计 784） | `/tmp/petvenv2` 已不存在；该行**沿用旧测值、未复测**，7 skipped = 6 条目 / 7 节点同样沿用，不作 C-1 验收 |
+| 差值 | 上轮配对 `807 − 784 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点；本批**不计算** `822 − 784`（venv 分母未复测） |
 
 - `test_pet_window_mouth.py` 19 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
 - `test_v050_gui.py` 6 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
 - 25 个用例 − 2 个 skip 节点 = 23，与 `807 − 784` 对齐。
 - v0.5.0 tag 回执仍为 `796 passed`（当时 `test_v050_gui.py` 只有 2 个用例）；
   HEAD 依次追加：`c9b4e1a` +5（GUI +4、episodes 列表 +1）、P1/P2/P3 各 2 共 +6、
-  `c583837` 记忆默认开 +1、A 批事件原文 +1 → 809。
+  `c583837` 记忆默认开净 +1（+2 加、−1 删）、A 批事件原文 +1 → 809。
   `807 − 796 = 11 = 5 + 6`，无未归属项。
-  `123c5c0` 等 UI / 人设提交再 +11（含 `test_user_data.py`、`test_pet_share.py` 等，未逐 commit 归属），
-  B3 fact 守卫 +2 → 822。
+  `807 → 822 = 15`，逐 commit 拆全（按 `def test_` 增减计）：
+  `c583837` 净 +1（+2/−1）、`952ab63` +1、`2b61a68` 净 0（+2/−2）、`297380c` +4、
+  `d3c8965` +4、`123c5c0` +3、`e1ab86b` +2；`1+1+0+4+4+3+2 = 15`，无未归属项。
+  其中 `952ab63` **在 `c0eb7a1` 之后**，故 807 不含 A 的测试，A 的 +1 计入这 15。
 
 ### 4.2 七个 skip 是谁
 
@@ -91,7 +93,7 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 ### 4.4 「Qt-free 环境」的定性
 
-- 上表第二行是**真干净 venv 实测**，不是模拟：`/tmp/petvenv2`（Python 3.10.12），只装 CI 五包 `numpy / opencv-python-headless / pillow / matplotlib / pytest`，无 PyQt6。两条证据已补齐：`import PyQt6` → `ModuleNotFoundError`，`MPLBACKEND=Agg pytest -q` → `768 passed / 7 skipped / 2 failed`。
+- 上表第二行是**真干净 venv 实测**（历史证据，本轮未复测）：`/tmp/petvenv2`（Python 3.10.12），只装 CI 五包 `numpy / opencv-python-headless / pillow / matplotlib / pytest`，无 PyQt6；该 venv 已不存在。两条证据：`import PyQt6` → `ModuleNotFoundError`，`MPLBACKEND=Agg pytest -q` → `768 passed / 7 skipped / 2 failed`。
 - 因此 **C-1 未闭合的原因不是证据形态，而是实有 2 项 failed**（`test_v032_meeting.py:776/826`）。结论不变，依据已换。
 - 另有一种更弱的 `PYTHONPATH` 注入空 `PyQt6` 包的模拟：`768 passed / 5 skipped / 2 failed / 2 collection errors`。它只用于解释 skip 记账差异，**不作为验收证据**；不得用它替代上面的真 venv 回执。
 
@@ -113,23 +115,37 @@ python3 -m venv /tmp/petvenv2
 /tmp/petvenv2/bin/python -m pip install numpy opencv-python-headless pillow matplotlib pytest
 ```
 
-### 4.6 保护 7 项零 diff
+### 4.6 保护 7 项：6 项代码零 diff + 1 项 CI 新增留痕
 
 基线自 `ea591d4` 前移至 `v0.4.0`（v0.4.0 之后的提交才纳入本版比较范围）。
+
+**7 项清单（逐项点名）**
+
+1. `desktop_pet/anim.py` — 零 diff
+2. `desktop_pet/arbiter.py` — 零 diff（属 7 项之一，不是第 8 项）
+3. `desktop_pet/manifest_io.py` — 零 diff
+4. `desktop_pet/manifest.schema.json` — 零 diff
+5. `desktop_pet/effect_table.json` — 零 diff
+6. `desktop_pet/expr_state.py` — 零 diff
+7. `.github/workflows` — **非零 diff**：`bd79869` 新增 `build-exe.yml`（48 行）、`294d2a2` 新增 `release-exe.yml`（90 行）、`9f48d94` 修改发布配置；均为 CI / 打包提交，非记忆批代码
 
 ```bash
 git diff --name-only v0.4.0 -- desktop_pet/anim.py desktop_pet/arbiter.py \
   desktop_pet/manifest_io.py desktop_pet/manifest.schema.json \
   desktop_pet/effect_table.json desktop_pet/expr_state.py .github/workflows
-# 6 个代码文件输出空；.github/workflows 非空，见下
+# 6 个代码文件输出空；.github/workflows 输出 build-exe.yml / release-exe.yml
 
 git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py \
   desktop_pet/manifest_io.py desktop_pet/manifest.schema.json \
   desktop_pet/effect_table.json desktop_pet/expr_state.py .github/workflows
-# 6 个代码文件输出空；.github/workflows 非空，见下
+# 同上
 ```
 
-回执：`arbiter.py` 与 `anim.py` / `manifest_io.py` / `manifest.schema.json` / `effect_table.json` / `expr_state.py` 两条命令均无输出（零 diff）。`.github/workflows` 例外：`bd79869` / `294d2a2` / `9f48d94` 在 `v0.4.0` 后新增了打包 workflow（非记忆批引入），因此含 workflows 的整组比较**非空**，「保护 7 项零 diff」只对上述 6 个代码文件成立。
+回执：6 个代码文件两条命令均无输出；`.github/workflows` 非空。**从 `v0.4.0` 起「保护 7 项零 diff」整条就不成立**，v0.5.0 那批回执同样写错，不只是本批；准确口径改为「6+1 零 diff + 1 项 CI 新增留痕」。
+
+**停线判定（登记）**：边界文档把「保护 7 项」列为停线条款，本轮因 `.github/workflows` 非空触发。经本轮执行者按 `git log / git diff` 核对：改动来自 `bd79869` / `294d2a2` / `9f48d94` 的 CI 打包功能，未触碰 6 个受保护代码文件（含 `arbiter.py`），且早于本次记忆批次。**判定：停线解除，保留 CI 新增留痕**；判定人：本轮执行者（用户授权核对），日期 2026-12-04。若后续要求 workflows 也纳入冻结，需另起授权并把基线重设为 `9f48d94`。
+
+**仓库状态**：`git status` 仅剩 `M desktop_pet/launch.py`、`M desktop_pet/ui_app.py`（用户既有未提交改动，非本批）；两份 docs 已随本次独立 docs commit 入库（本地领先 `origin/main` 由 2 变 3，未 push、未动 tag）。后续 push 勿用 `git add -a` / `git commit -a`。
 
 ## 5. 新增模块与字段校验口径
 
