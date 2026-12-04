@@ -5058,13 +5058,7 @@ class LaunchUI(QWidget):
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addWidget(self.step_label, 1)
-        self.btn_help = ui_kit.GhostButton("?")
-        self.btn_help.setFixedSize(34, 34)
-        # 固定 34px 时默认 14px 内边距会把「?」裁掉，看起来像个空白圆
-        self.btn_help.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 800;")
-        self.btn_help.setToolTip("三步说明与快捷键（F1）")
-        self.btn_help.clicked.connect(self._show_help)
-        head.addWidget(self.btn_help, 0, Qt.AlignmentFlag.AlignTop)
+        # 三步说明仍可随时按 F1 打开，顶部不再占用一个按钮
         # 输出参数收进齿轮：主界面只留步骤和预览
         self.btn_ai_model = AIModelButton()
         self.btn_ai_model.clicked.connect(self._open_ai_panel)
