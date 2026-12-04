@@ -2570,7 +2570,7 @@ class ImageCanvas(QGraphicsView):
         self._table_items: list = []
         self._fall = 1.0                 # 下落系数：越大掉得越快，0 = 悬空不落
         self._bounce = 0.45              # 回弹系数：落到桌面反弹多少，0 = 不弹
-        self._plat = 0.6                 # 平台宽度：画布宽度（自适应时能看到的范围）的 60%
+        self._plat = 0.6                 # 桌长：当前窗口显示宽度的 60%（100% = 铺满窗口）
         self._grav_y = 0.0               # 相对落点的竖直偏移（负数 = 还在空中）
         self._grav_vy = 0.0
         self._grav_landed = False
@@ -2723,11 +2723,19 @@ class ImageCanvas(QGraphicsView):
             self.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)
             self._auto_fit = True
             self._zoom_notify()
+            self._resize_plat_for_zoom()
 
     def _zoom_notify(self):
         hook = getattr(self, "zoom_hook", None)
         if callable(hook):
             hook(int(round(self.transform().m11() * 100)))
+
+    def _resize_plat_for_zoom(self):
+        """缩放 / 视口变了：按新窗口重算桌板世界宽度，保持「桌长」的屏幕比例。"""
+        if not self._table_on or self._base_pixmap is None:
+            return
+        self._plat_w = 0.0
+        self._build_table(center=False)
 
     def zoom_by(self, factor: float, anchor: QPointF | None = None):
         """放大/缩小，anchor 是视口坐标（默认视口中心），最小缩到 5%。
@@ -2758,7 +2766,8 @@ class ImageCanvas(QGraphicsView):
             self.verticalScrollBar().setValue(int(round(
                 self.verticalScrollBar().value() - dy * k)))
         self._auto_fit = False
-        self._zoom_notify()        # 桌子在世界里，缩放只动镜头，不用重画
+        self._zoom_notify()
+        self._resize_plat_for_zoom()   # 桌长按窗口比例，缩放后要按新镜头重算
 
     def wheelEvent(self, event):
         """滚轮缩放（以鼠标位置为锚点）；触控板没有 angleDelta 时用 pixelDelta。"""
@@ -2990,6 +2999,7 @@ class ImageCanvas(QGraphicsView):
             else:
                 (self._grav_x, self._grav_y,
                  self._grav_vy, self._grav_landed, self._grav_vx) = prev_grav
+            self._plat_w = 0.0     # 换图 / 缩放后按新窗口重算桌长
             self._build_table()
             self.pix_item.setPos(self._grav_x, self._grav_y)
         if self._pet_rots or (self._table_on and not self._grav_landed):
@@ -3075,7 +3085,7 @@ class ImageCanvas(QGraphicsView):
         bar.raise_()
 
     def set_plat(self, plat: float):
-        """平台宽度：占画布宽度的比例（0.1 ~ 20.0），世界坐标里定死，不随缩放变。"""
+        """桌长：占当前窗口显示宽度的比例（0.1 ~ 20.0），100% = 正好铺满窗口。"""
         try:
             v = max(0.1, min(20.0, float(plat)))
         except (TypeError, ValueError):
@@ -3195,10 +3205,9 @@ class ImageCanvas(QGraphicsView):
     def _build_table(self, center: bool = True):
         """在桌宠脚下画一张木平台（桌板 + 两条腿）。
 
-        桌宠和桌子都画在同一个固定世界里（全部用场景坐标）：滚轮缩放只是镜头拉近拉远，
-        桌宠和桌子一起放大缩小，比例永远不变；改窗口大小同理。
-        平台的世界宽度只在开桌 / 拖「平台宽度」/ 换图时按
-        「100% 缩放时的画布宽度 × 百分比」定一次，之后不再重算。
+        桌长按「当前窗口显示宽度」算：100% 永远刚好铺满窗口，5% 缩放下也一样。
+        场景坐标里的世界宽度 = 视口宽度 × 百分比 ÷ 当前缩放，缩放 / 改窗口
+        后会重算一次，所以桌板在屏幕上的长度始终是窗口的同一比例。
         """
         pm = self._base_pixmap
         if pm is None or pm.isNull() or self.pix_item is None:
@@ -3206,18 +3215,17 @@ class ImageCanvas(QGraphicsView):
         self._clear_table()
         w, h = float(pm.width()), float(pm.height())
         if self._plat_w <= 0:
-            # 100% 的基准 = 默认视角（桌宠 1:1 或缩小到刚好放下）时画布能看到的整个画面宽度。
-            # 用它而不是当前视口，滚轮缩放到 5% 还是 300% 都不影响平台该多宽。
+            # 100% = 当前缩放下的整个窗口宽度：先取视口宽度，再按缩放折回场景坐标。
+            # 这样缩到 5% 时拖到最右，桌板在屏幕上依然铺满窗口。
             try:
-                vp = self.viewport()
-                vw, vh = float(vp.width()), float(vp.height())
+                vw = float(self.viewport().width())
             except RuntimeError:
-                vw, vh = float(self.width()), float(self.height())
-            if vh <= 0:
-                vh = 1.0
-            base = max(vw, w, vw * h / vh)
+                vw = float(self.width())
+            zoom = self.transform().m11()
+            if zoom <= 1e-6:
+                zoom = 1.0
             # 最窄也略宽过桌宠，否则桌板会被桌宠整个挡住、只剩两条腿
-            self._plat_w = max(w * 0.55, base * self._plat)
+            self._plat_w = max(w * 0.55, vw * self._plat / zoom)
         tw = self._plat_w
         th = min(h * 0.10, max(8.0, h * 0.026, tw * 0.055))
         leg_h = max(26.0, h * 0.10, th * 1.6)
@@ -3371,7 +3379,7 @@ class ImageCanvas(QGraphicsView):
         if self.mode == "pet" and self._auto_fit:
             self._center_pet()
         self._place_plat_bar()        # 桌长滑杆贴着视口右下角
-        # 桌子画在世界坐标里，窗口变化只影响镜头，不用重画
+        self._resize_plat_for_zoom()  # 窗口变宽变窄，桌长仍按窗口比例显示
 
     # ---------- 标注绘制 ----------
     def _clear_overlays(self):
@@ -5682,9 +5690,9 @@ class LaunchUI(QWidget):
         self.sp_plat = AnimSlider(lo=10.0, hi=2000.0, value=60.0, step=5.0,
                                   suffix=" %", decimals=0, log=True)
         _anim_row(8, "平台宽度", self.sp_plat,
-                  "小桌子平台占整个画布的百分比（世界坐标里定死，滚轮缩放只动镜头、"
-                  "桌板和桌宠一起等比缩放）：60% = 半个多画布（默认），100% = 铺满整个画布，"
-                  "2000% = 画布 20 倍宽（视角缩到 5% 时也铺满）；开着桌子时拖动立刻生效")
+                  "小桌子平台占当前窗口显示宽度的百分比：60% = 窗口六成宽（默认），"
+                  "100% = 正好铺满窗口；缩放或改窗口大小时，桌板仍按这个比例重算，"
+                  "所以缩到 5% 拖到 100% 也会铺满整个窗口；开着桌子时拖动立刻生效")
         ag.setColumnStretch(1, 1)
         for w in (self.sp_hair_speed, self.sp_hair_amp, self.sp_hair_stiff,
                   self.sp_hair_damp, self.sp_sway_deg, self.sp_sway_speed,
@@ -6334,7 +6342,7 @@ class LaunchUI(QWidget):
                 w.setValue(float(anim.get(key, default)))
             except (TypeError, ValueError):
                 pass
-        # 平台宽度在界面上是 10~100%，manifest 里存 0.1~1.0
+        # 平台宽度在界面上是 10%~2000%，manifest 里存 0.1~20.0
         sp = getattr(self, "sp_plat", None)
         if sp is not None:
             try:
