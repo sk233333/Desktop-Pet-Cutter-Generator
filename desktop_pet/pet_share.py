@@ -231,6 +231,9 @@ def import_pet(src_zip, out_root=None, root=None) -> tuple[Path, dict, dict]:
                     continue
                 if name == "assets/manifest.json":
                     data = json.loads(zf.read(info).decode("utf-8"))
+                    # 目录名可能因重名改成了 <sku>_imported，manifest 里的 sku
+                    # 必须跟着改，否则体检会报「目录名 / sku 不一致」
+                    data["sku"] = new_sku
                     (out_dir / "manifest.json").write_text(
                         json.dumps(data, ensure_ascii=False, indent=2),
                         encoding="utf-8")

@@ -5033,7 +5033,12 @@ class LaunchUI(QWidget):
         pb.addWidget(self.btn_pv_back)
         pb.addWidget(self.btn_pv_ok)
         pb.addWidget(self.btn_pv_cancel)
-        pb.addSpacing(10)
+        pb.addSpacing(12)
+        lbl_edge = QLabel("边缘 ±：收紧 / 外扩抠图轮廓")
+        lbl_edge.setStyleSheet("color:#8d99a8;")
+        lbl_edge.setToolTip("「边缘 +」加强切割边界，2 档起把抠图吃掉的发丝补回来；"
+                            "「边缘 −」减弱轮廓锐化，0 = 不处理")
+        pb.addWidget(lbl_edge)
         pb.addWidget(self.btn_sharpen_less)
         pb.addWidget(self.lbl_sharpen)
         pb.addWidget(self.btn_sharpen_more)
@@ -5282,6 +5287,7 @@ class LaunchUI(QWidget):
         sv.setContentsMargins(0, 4, 0, 0)
         sv.setSpacing(8)
         g_sway = QGroupBox("飘动区域（头发 / 衣服）")
+        self._sway_panel = g_sway   # 点这块面板以外才取消行选中（含「删除选中」按钮）
         gs = QVBoxLayout(g_sway)
         gs.setSpacing(8)
 
@@ -5312,7 +5318,7 @@ class LaunchUI(QWidget):
 
         self.tb_sway = QTableWidget(0, 6)
         self.tb_sway.setHorizontalHeaderLabels(
-            ["类型", "区域", "摆动轴（往返）", "幅度", "偏置（°）", "末端 (x, y)"])
+            ["类型", "区域", "摆动轴", "幅度", "偏置°", "末端 (x, y)"])
         self.tb_sway.horizontalHeaderItem(0).setToolTip(
             "头发 / 衣服：两类共用同一套飘动物理")
         self.tb_sway.horizontalHeaderItem(1).setToolTip(
@@ -5333,16 +5339,23 @@ class LaunchUI(QWidget):
             QAbstractItemView.SelectionBehavior.SelectRows)
         self.tb_sway.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         sv_hdr = self.tb_sway.horizontalHeader()
-        sv_hdr.setMinimumSectionSize(40)
-        sv_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        sv_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        sv_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        sv_hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        sv_hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        # 列宽按面板实际宽度收紧：整表不出横向滚动条，内容多了只上下滚
+        sv_hdr.setMinimumSectionSize(30)
+        sv_hdr.setStretchLastSection(True)
+        for col in range(5):
+            sv_hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
         sv_hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self.tb_sway.setColumnWidth(2, 96)
-        self.tb_sway.setColumnWidth(3, 132)
-        self.tb_sway.setColumnWidth(4, 150)
+        self.tb_sway.setColumnWidth(0, 40)
+        self.tb_sway.setColumnWidth(1, 56)
+        self.tb_sway.setColumnWidth(2, 64)
+        self.tb_sway.setColumnWidth(3, 86)
+        self.tb_sway.setColumnWidth(4, 86)
+        self.tb_sway.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.tb_sway.setWordWrap(False)
+        self.tb_sway.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tb_sway.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.tb_sway.verticalHeader().setDefaultSectionSize(34)
         self.tb_sway.setFixedHeight(150)
         self.tb_sway.itemSelectionChanged.connect(self._highlight_selection)
@@ -5411,20 +5424,6 @@ class LaunchUI(QWidget):
         rw.setContentsMargins(2, 2, 2, 2)
         rw.setSpacing(10)
         rw.addWidget(scroll, 1)
-        # 能力补全向导：唯一入口；只注入现有预览引擎实例，不在这里放流程逻辑
-        self.btn_upgrade = QPushButton("能力补全向导…")
-        self.btn_upgrade.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_upgrade.setToolTip(
-            "体检当前 SKU：补眼眶 socket / 嘴型覆盖层，逐候选人工确认；本地运行、不联网")
-        self.btn_upgrade.clicked.connect(self._open_upgrade_wizard)
-        rw.addWidget(self.btn_upgrade)
-        # 新建 SKU：手动切割 / AI 生成二选一；AI 只出候选，默认手动
-        self.btn_new_sku = QPushButton("新建 SKU…")
-        self.btn_new_sku.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_new_sku.setToolTip(
-            "新建 SKU：默认手动切割；AI 生成只出候选，逐项人工确认后走同一落盘闸门")
-        self.btn_new_sku.clicked.connect(self._open_new_sku_wizard)
-        rw.addWidget(self.btn_new_sku)
         rw.addWidget(self.btn_start)
         rw.addWidget(self.ck_launch)
         rw.addWidget(g_log)
@@ -6033,7 +6032,33 @@ class LaunchUI(QWidget):
                 and self._space_locked:
             self._space_locked = False
             self._sync_pet_visibility()
+        elif etype == QEvent.Type.MouseButtonPress:
+            # 点表格以外（或表内空白）就取消飘动区域的选中，不用点「删除选中」才发现
+            self._clear_sway_selection_on_press(obj, event)
         return super().eventFilter(obj, event)
+
+    def _clear_sway_selection_on_press(self, obj, event):
+        """鼠标按下时：点在飘动区域表格之外，或表内空白处，就清掉行选中。"""
+        tb = getattr(self, "tb_sway", None)
+        if tb is None or not isinstance(obj, QWidget):
+            return
+        try:
+            if not tb.selectionModel() or not tb.selectionModel().hasSelection():
+                return
+            # 下拉弹窗 / 对话框属于别的窗口，不算「点了其他地方」
+            if obj.window() is not self.window():
+                return
+            # 表格所在的整块面板（含删除 / 清空按钮、表头、滚动条）都算「还在操作」
+            panel = getattr(self, "_sway_panel", tb)
+            if panel is tb or panel.isAncestorOf(obj):
+                if obj is tb.viewport():
+                    pos = event.position().toPoint()
+                    if tb.indexAt(pos).row() < 0:
+                        tb.clearSelection()
+                return
+            tb.clearSelection()
+        except RuntimeError:       # 窗口关闭中控件已销毁
+            return
 
     def _refresh_space(self, *_):
         """生成 / 删除后刷新已打开的桌宠空间窗口。"""
@@ -7085,23 +7110,30 @@ class LaunchUI(QWidget):
             if w is not None:
                 w.deleteLater()
         specs = {
-            "box": [("确认框选", "confirm"), ("整图", "full"),
+            "box": [("确认框选", "confirm", "primary"), ("整图", "full"),
                     ("重新框选", "reset"), ("取消", "escape")],
-            "points": [("重新分割", "confirm"), ("撤销点", "undo"),
+            "points": [("重新分割", "confirm", "primary"), ("撤销点", "undo"),
                        ("清空点", "reset"), ("跳过", "skip"),
                        ("取消", "escape")],
-            "eyes": [("闭合眼眶", "confirm"), ("完成", "done"),
+            "eyes": [("闭合眼眶", "confirm", "primary"), ("完成", "done"),
                      ("撤销", "undo"), ("重来", "reset"),
                      ("跳过", "skip"), ("取消", "escape")],
-            "hair": [("闭合发缕", "confirm"), ("完成", "done"),
+            "hair": [("闭合发缕", "confirm", "primary"), ("完成", "done"),
                      ("撤销", "undo"), ("重来", "reset"),
                      ("跳过", "skip"), ("取消", "escape")],
-            "cloth": [("闭合衣物", "confirm"), ("完成", "done"),
+            "cloth": [("闭合衣物", "confirm", "primary"), ("完成", "done"),
                       ("撤销", "undo"), ("重来", "reset"),
                       ("跳过", "skip"), ("取消", "escape")],
         }.get(mode, [])
-        for label, act in specs:
+        if mode == "points" and specs:
+            tip = QLabel("补点后点「重新分割」按当前红 / 蓝点重算抠图")
+            tip.setStyleSheet("color:#8d99a8;")
+            self.act_lay.addWidget(tip)
+        for spec in specs:
+            label, act = spec[0], spec[1]
             b = QPushButton(label)
+            if len(spec) > 2 and spec[2]:
+                b.setObjectName(spec[2])
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.clicked.connect(
                 lambda _checked=False, a=act: self.canvas.run_action(a))
@@ -7709,27 +7741,6 @@ class LaunchUI(QWidget):
         self._pet_engine_cache = eng
         return eng
 
-    def _open_upgrade_wizard(self):
-        """懒加载向导；注入现有预览引擎实例，关闭向导不影响主窗口预览。"""
-        try:
-            from upgrade_wizard import UpgradeWizard
-        except Exception as exc:              # noqa: BLE001
-            QMessageBox.warning(self, "能力补全向导", f"无法加载向导：{exc}")
-            return
-        eng = getattr(self, "_pet_engine_cache", None)
-        dlg = UpgradeWizard(self, engine=eng)
-        dlg.exec()
-
-    def _open_new_sku_wizard(self):
-        """懒加载新建 SKU 向导；AI 生成只出候选，写盘仍走统一闸门。"""
-        try:
-            from new_sku_wizard import NewSkuWizard
-        except Exception as exc:              # noqa: BLE001
-            QMessageBox.warning(self, "新建 SKU", f"无法加载向导：{exc}")
-            return
-        dlg = NewSkuWizard(self)
-        dlg.exec()
-
     def _save_source(self):
         """剪切结果落盘：白底裁切图 + 掩膜；手动与 AI 切割共用同一函数。"""
         st = self._cut
@@ -8046,6 +8057,23 @@ class LaunchUI(QWidget):
         st["_rgba"] = (lv, out)
         return out.copy()
 
+    def _annotation_base(self):
+        """眼睛 / 飘动标注的底图：用抠图结果铺白底，而不是未抠的原图。
+
+        尺寸与坐标仍是整图，标注结果照旧按整图坐标保存；框外保留原图作参照。
+        """
+        st = self._cut
+        if not st:
+            return None
+        base = np.array(st["rgb"], copy=True)
+        x0, y0, x1, y1 = st["box"]
+        rgba = self._cut_rgba()
+        a = rgba[..., 3:4].astype(np.float32) / 255.0
+        fg = rgba[..., :3].astype(np.float32)
+        comp = fg * a + 255.0 * (1.0 - a)
+        base[y0:y1, x0:x1] = np.clip(comp, 0, 255).astype(np.uint8)
+        return base
+
     def _change_sharpen(self, delta: int):
         """边界锐化 −/+：0~3 档，只作用于切割轮廓周围，右边白底预览实时跟着变。"""
         self._sharpen = max(0, min(3, int(self._sharpen) + delta))
@@ -8123,7 +8151,7 @@ class LaunchUI(QWidget):
 
     def _eyes_flow(self):
         st = self._cut
-        self.canvas.set_image(st["rgb"])
+        self.canvas.set_image(self._annotation_base())
         self._on_eye_level_changed()
         self._step("眼睛处理 · 眼眶标注",
                    "左键沿眼眶边界逐个点顶点，回车或点「闭合眼眶」闭合当前眼眶；"
@@ -8234,7 +8262,7 @@ class LaunchUI(QWidget):
         st = self._cut
         box = st["box"]
         while True:
-            self.canvas.set_image(st["rgb"])
+            self.canvas.set_image(self._annotation_base())
             self._step("标注发缕",
                        "左键沿一缕头发的轮廓点一圈（第一个顶点=发根），回车或点「闭合发缕」闭合；"
                        "右键/中键按住可拖动图片（放大后用来平移）；"
@@ -8281,7 +8309,7 @@ class LaunchUI(QWidget):
         st = self._cut
         box = st["box"]
         while True:
-            self.canvas.set_image(st["rgb"])
+            self.canvas.set_image(self._annotation_base())
             self._step("标注衣服 / 小物件",
                        "左键沿衣摆 / 袖子 / 挂饰等会飘的轮廓点一圈（第一个顶点=固定端），"
                        "回车或点「闭合衣物」闭合；右键/中键按住可拖动图片；"
