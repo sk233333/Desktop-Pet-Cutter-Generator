@@ -99,10 +99,10 @@
 
 | 项 | 结果 |
 |---|---|
-| 提交序列 | `c9b4e1a` fix(记忆 UI) → `39cde27` docs(边界) → `51c0f83` P1 → `e069f7f` P2 → `a2279a2` P3 → `c0eb7a1` docs(§14 回补) → `c583837` 记忆默认开 → `952ab63` A(feat+test) → 本 docs commit（未 push、未新 tag） |
-| 离屏全量 | `809 passed`（改动前基线 807；`c583837` +1、本批 A +1） |
-| 干净 venv | `775 passed / 7 skipped / 2 failed`（合计 784；上轮真 venv 实测，本批未复测，`/tmp/petvenv2` 已删） |
-| 差值 | 上轮配对 `807 − 784 = 23`（25 个用例被两个模块级 skip 折成 2 节点）；本批离屏 +2 未在 venv 复测，暂不重算 |
+| 提交序列 | `c9b4e1a` fix(记忆 UI) → `39cde27` docs(边界) → `51c0f83` P1 → `e069f7f` P2 → `a2279a2` P3 → `c0eb7a1` docs(§14 回补) → `c583837` 记忆默认开 → `952ab63` A(feat+test) → `e1ab86b` B3(feat+test) → 本 docs commit（未 push、未新 tag） |
+| 离屏全量 | `822 passed`（改动前基线 807；`c583837` +1、A +1、`123c5c0` 等 UI / 人设提交 +11（未逐 commit 归属）、B3 +2） |
+| 干净 venv | `775 passed / 7 skipped / 2 failed`（合计 784；上轮真 venv 实测，本批未复测，`/tmp/petvenv2` 已删）；7 skipped = **6 条目 / 7 节点**，逐文件见 `V0_5_STATUS.md` §4.2 |
+| 差值 | 上轮配对 `807 − 784 = 23`（25 个用例被两个模块级 skip 折成 2 节点）；本批离屏 +13 未在 venv 复测，暂不重算 |
 | 增量归属 | `807 − 796 = 11 = 5 + 6`：`c9b4e1a` +5（GUI +4、episodes 列表 +1）+ P1/P2/P3 各 2 共 +6；无未归属项 |
 | **移除 `apply_decay`** | **单列一行**：运行时调用点 N = 0；`test_revive_and_decay_floor` → `test_no_time_decay_and_revive`，1 换 1；保留 `cooldown` 与事件驱动回升 |
 | 无时间衰减 | 规则口径为跨 ≥7 天不变；测试取 30 天更严；0 心仍只能由冲突打出 |
@@ -112,6 +112,7 @@
 | tier | 刚蒸馏条目 `exact`，按 topic/act 真读 `.raw` 主干 detail（≤3 条 / ≤80 字）；旧条目 `fuzzy` 只回 gist；`user_explicit` 骨架永远 `exact`；纪元按蒸馏轮次推进，不用墙钟 |
 | 偏离 | 上一轮「`exact` 只注入 gist」已闭合：`exact` 现在真读 `.raw`；`fuzzy` / 无命中仍只回标签 + gist，数据格式未变 |
 | `[tone]` | 既有能力（v0.5.0 已交付，`source: code` 封闭表）；本批只登记，不计入本批新增 |
+| `fact` 只作知识 | `LORE_GUARD` 与记忆块守卫固定声明「不是你的身世 / 不改第一人称」；`test_lore_fact_guard_keeps_knowledge_not_backstory` / `test_recall_fact_not_first_person_in_prompt` 两条自动断言 |
 | 文件形态 | 只在既有 `memory_writer` 内新增函数（`_append_event` / `event_records` / `_event_detail_lines`）并扩展 `append_turn`，未新建文件 |
-| 红线 | 三开关全关 `prompt 逐字一致 True`；保护 7 项与 `arbiter.py` 零 diff；不新增网络面 / 第四个开关 |
-| 未闭合 | 2 个既有失败仍为 `test_v032_meeting.py:776/826`；`v0.5.0` tag 与远端未动；本批未 push、未新 tag |
+| 红线 | 三开关全关 `prompt 逐字一致 True`；`arbiter.py` 与 anim / manifest_io / schema / effect_table / expr_state 零 diff；`.github/workflows` 在 `v0.4.0` 后由 `bd79869` 等 CI 提交新增（非本批，故「7 项整体零 diff」不成立）；不新增网络面 / 第四个开关 |
+| 未闭合 | 2 个既有失败仍为 `test_v032_meeting.py:776/826`；C-1 全绿口径未闭合；`v0.5.0` tag 与远端未动；本批未 push、未新 tag |

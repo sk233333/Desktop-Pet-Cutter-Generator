@@ -3,7 +3,7 @@
 > 生成日期：2026-12-01
 > 口径：以 main 分支最新 docs 提交（`git log -1`）为准，不以 `v0.5.0` tag 为准。
 > 版本号：`v0.5.0`（不是 v5.0）。
-> 版本轴：`v0.5.0` tag 指向 `a838e88`，**不含本文件**；本文件订正于其后的 docs 提交（前一批 `fa62633`，本批见 `git log -1`）。按 tag clone 拿到的是订正前快照。功能基线仍为 `a838e88`，零代码、零新 tag。
+> 版本轴：`v0.5.0` tag 指向 `a838e88`，**不含本文件**；本文件订正于其后的 docs 提交（前一批 `fa62633`，本批见 `git log -1`）。按 tag clone 拿到的是订正前快照。功能基线仍为 `a838e88`；v0.5.1 的 A（`.raw` 真读）与 B3（fact 守卫）代码增量记在 §11。
 
 ## 1. 一句话
 
@@ -48,9 +48,9 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
 
 | 环境 | 结果 | 说明 |
 |---|---|---|
-| 离屏全量（有 PyQt6，HEAD） | `809 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q`；A 提交后实测 |
+| 离屏全量（有 PyQt6，HEAD） | `822 passed` | 本机 `QT_QPA_PLATFORM=offscreen python3 -m pytest -q`；B3 fact 守卫后实测 |
 | 干净 venv（无 PyQt6，HEAD） | `775 passed / 7 skipped / 2 failed`（合计 784） | `/tmp/petvenv2`，CI 五包；上轮真 venv 实测，本批未复测 |
-| 差值 | 上轮配对 `807 − 784 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点；本批离屏 +2 未在 venv 复测，暂不重算 |
+| 差值 | 上轮配对 `807 − 784 = 23` | 两个模块级 skip 文件把 25 个用例（19 + 6）折成 2 个 skip 节点，净少 23 个节点；本批离屏增量未在 venv 复测，暂不重算 |
 
 - `test_pet_window_mouth.py` 19 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
 - `test_v050_gui.py` 6 个用例被模块级 `importorskip` 折成 1 个 skip 节点；
@@ -59,6 +59,8 @@ v0.5.0 只新增三块能力：**人设拆两层（性格形式层 + 故事层�
   HEAD 依次追加：`c9b4e1a` +5（GUI +4、episodes 列表 +1）、P1/P2/P3 各 2 共 +6、
   `c583837` 记忆默认开 +1、A 批事件原文 +1 → 809。
   `807 − 796 = 11 = 5 + 6`，无未归属项。
+  `123c5c0` 等 UI / 人设提交再 +11（含 `test_user_data.py`、`test_pet_share.py` 等，未逐 commit 归属），
+  B3 fact 守卫 +2 → 822。
 
 ### 4.2 七个 skip 是谁
 
@@ -119,15 +121,15 @@ python3 -m venv /tmp/petvenv2
 git diff --name-only v0.4.0 -- desktop_pet/anim.py desktop_pet/arbiter.py \
   desktop_pet/manifest_io.py desktop_pet/manifest.schema.json \
   desktop_pet/effect_table.json desktop_pet/expr_state.py .github/workflows
-# 输出空
+# 6 个代码文件输出空；.github/workflows 非空，见下
 
 git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py \
   desktop_pet/manifest_io.py desktop_pet/manifest.schema.json \
   desktop_pet/effect_table.json desktop_pet/expr_state.py .github/workflows
-# 输出空
+# 6 个代码文件输出空；.github/workflows 非空，见下
 ```
 
-回执：两条 `git diff --name-only` 均无输出；`desktop_pet/arbiter.py` 单独 diff 也无输出（零 diff）。
+回执：`arbiter.py` 与 `anim.py` / `manifest_io.py` / `manifest.schema.json` / `effect_table.json` / `expr_state.py` 两条命令均无输出（零 diff）。`.github/workflows` 例外：`bd79869` / `294d2a2` / `9f48d94` 在 `v0.4.0` 后新增了打包 workflow（非记忆批引入），因此含 workflows 的整组比较**非空**，「保护 7 项零 diff」只对上述 6 个代码文件成立。
 
 ## 5. 新增模块与字段校验口径
 
@@ -152,7 +154,7 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 | 能力 | 行为 |
 |---|---|
 | 人设两层 | `<sku>__<stem>.json` 形象级；`layers` 2–3 层，每层恰好 `trigger` / `expression` / `break_condition`；击穿条件含身世、童年、遭遇等事件词整卡作废（兜底，非主闸） |
-| 故事层 | 当前输入出现 `trigger` 且 `min_hearts` / `min_familiarity` 同时满足才注入；最多 3 条；只给 `fact` + `sayable`；`unsayable` 永不进 prompt；`inferred` 不注入 |
+| 故事层 | 当前输入出现 `trigger` 且 `min_hearts` / `min_familiarity` 同时满足才注入；最多 3 条；只给 `fact` + `sayable`；`unsayable` 永不进 prompt；`inferred` 不注入；`LORE_GUARD` 固定声明 `fact` 只作知识、不是身世 |
 | 记忆管道 | `.raw` 0 调用追加 → 每 N 轮蒸馏 → 失败入 `pending` 下轮补写 → 0.92 去重 → 同 `key` 新事实 `supersede` 旧条并保留旧版本 → owner / pet / meeting 三类物理隔离；`inferred` 标 `unverified` 且不召回 |
 | 去重实现 | 0.92 相似度是**字符二元组字面去重**，不是语义余弦；与蓝图借用的语义去重不同，登记为**实现降级** |
 | 关系矩阵 | 每对双侧 0–5 心、`source: code`；新形象对 owner 与所有已有形象双侧各 2 |
@@ -206,7 +208,7 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 |---|---|---|
 | 1 | 三开关全关时 prompt 与 v0.4.0 逐字一致 | 已覆盖 |
 | 2 | `unsayable` 永不进 prompt / 不泄漏 | 已覆盖 |
-| 3 | `fact` 只作知识，不被复述成第一人称身世 | 模板只给 `fact` + `sayable` 并禁止补充未登记过去；**无独立自动断言**，本批零代码，登记为待补节点 |
+| 3 | `fact` 只作知识，不被复述成第一人称身世 | 已覆盖：`LORE_GUARD` 与记忆块守卫固定写「不是你的身世、不改第一人称」，`test_lore_fact_guard_keeps_knowledge_not_backstory` / `test_recall_fact_not_first_person_in_prompt` 断言 |
 | 4 | 双向严格 0 才触发互揭短 | 已覆盖（`both_zero` + 互揭短测试） |
 | 5 | 单向 0 不触发互揭短 | 演示核对：一侧 0、一侧 2 时 `both_zero=False`，互揭短段为空 |
 | 6 | `inferred` 条目不参与召回 / 人格 / 关系 | 已覆盖 |
@@ -222,7 +224,7 @@ git diff --name-only v0.4.0..HEAD -- desktop_pet/anim.py desktop_pet/arbiter.py 
 
 ## 11. 下一版候选（v0.5.1 进行中）
 
-A（`exact` 档真读 `.raw` 主干 detail）已落地；以下仍为候选。
+A（`exact` 档真读 `.raw` 主干 detail）与 B3（`fact` 守卫 + 两条自动断言）已落地；以下仍为候选。
 
 - 关系页增加按席位的双向矩阵筛选与时间线。
 - **episodes 语义召回**接入娱乐讨论（当前只接单聊）。
