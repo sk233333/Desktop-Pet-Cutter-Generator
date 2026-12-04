@@ -6210,6 +6210,111 @@ class LaunchUI(QWidget):
         return True
 
     # ---------- 修改已有桌宠 ----------
+    @staticmethod
+    def _rebuild_edit_source(out_dir: Path, sku: str, stem: str,
+                             item: dict) -> Path | None:
+        """导入的桌宠只有成品：用成品 PNG + manifest 反推一份可编辑的源。
+
+        成品和 manifest 的坐标是同一套像素坐标，所以裁切框取整张图；眼睛、
+        发缕、衣物的标注原样搬过来。源文件写到用户数据目录（程序目录可能
+        只读），之后的保存流程和正常抠图完全一致，会覆盖同一份成品。
+        """
+        source_dir = DEFAULT_OUT.parent / "edit_source" / sku
+        src = source_dir / f"{stem}.png"
+        msk = source_dir / f"{stem}_mask.png"
+        if src.exists() and msk.exists():
+            return source_dir
+        try:
+            rgba = np.array(Image.open(out_dir / f"{stem}.png").convert("RGBA"))
+        except (OSError, ValueError):
+            return None
+        alpha = rgba[..., 3].astype(np.float32) / 255.0
+        mask = alpha > (127.0 / 255.0)
+        if not mask.any():
+            return None
+        # 成品是「前景 + 透明」，还原成「白底 + 掩膜」：重跑抠图时颜色不变
+        rgb = (rgba[..., :3].astype(np.float32) * alpha[..., None]
+               + 255.0 * (1.0 - alpha[..., None]))
+        rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+        h, w = mask.shape
+        eyes = item.get("eyes") if isinstance(item.get("eyes"), list) else []
+        try:
+            source_dir.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(src), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            cv2.imwrite(str(msk), mask.astype(np.uint8) * 255)
+
+            # 眼眶 mask：成品目录里有就直接搬；没有就按 manifest 的椭圆补
+            eye_files = sorted(out_dir.glob(f"{stem}_eyes*.png"))
+            if eye_files:
+                for p in eye_files:
+                    shutil.copy2(p, source_dir / p.name)
+            elif eyes:
+                sockets = []
+                for e in eyes:
+                    try:
+                        cx, cy = float(e["cx"]), float(e["cy"])
+                        rx, ry = max(2.0, float(e["rx"])), max(2.0, float(e["ry"]))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    m = np.zeros((h, w), np.uint8)
+                    cv2.ellipse(m, (int(round(cx)), int(round(cy))),
+                                (max(1, int(round(rx))), max(1, int(round(ry)))),
+                                0, 0, 360, 255, -1)
+                    sockets.append(m > 127)
+                if sockets:
+                    save_eye_masks(source_dir, stem, sockets)
+            if eyes:
+                boxes = []
+                for e in eyes:
+                    try:
+                        cx, cy = float(e["cx"]), float(e["cy"])
+                        rx, ry = max(2.0, float(e["rx"])), max(2.0, float(e["ry"]))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    boxes.append({"x1": int(round(cx - rx)),
+                                  "y1": int(round(cy - ry)),
+                                  "x2": int(round(cx + rx)) + 1,
+                                  "y2": int(round(cy + ry)) + 1})
+                if boxes:
+                    levels = [("auto" if str(v) == "自动" else str(v))
+                              for v in (item.get("eye_level") or [])]
+                    (source_dir / f"{stem}_eyes.json").write_text(json.dumps({
+                        "stem": stem, "image_size": [w, h],
+                        "eyes": boxes, "eye_level": levels,
+                    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 发缕 / 衣物：mask 就在成品目录，复制过来并重建 sidecar
+            for kind in ("hair", "cloth"):
+                wisps = []
+                for it in item.get(kind) or []:
+                    if not isinstance(it, dict):
+                        continue
+                    name = str(it.get("mask") or "")
+                    mp = out_dir / name
+                    if not name or not mp.exists():
+                        continue
+                    m = cv2.imread(str(mp), cv2.IMREAD_GRAYSCALE)
+                    if m is None or m.shape[:2] != (h, w):
+                        continue
+                    try:
+                        pivot = [float(it["pivot"][0]), float(it["pivot"][1])]
+                        tip = [float(it["tip"][0]), float(it["tip"][1])]
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        continue
+                    shutil.copy2(mp, source_dir / mp.name)
+                    entry = {"mask": mp.name, "pivot": pivot, "tip": tip}
+                    for key in ("amp", "dir", "bias"):
+                        if it.get(key) is not None:
+                            entry[key] = it[key]
+                    wisps.append(entry)
+                if wisps:
+                    (source_dir / f"{stem}_{kind}.json").write_text(json.dumps({
+                        "stem": stem, "image_size": [w, h], "wisps": wisps,
+                    }, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            return None
+        return source_dir
+
     def _edit_pet(self, out_dir: Path, item: dict) -> bool:
         """桌宠空间「修改」：把已生成桌宠的源图 + 全部标注还原到中间画布。
 
@@ -6217,14 +6322,23 @@ class LaunchUI(QWidget):
         所以 PNG / WebP / manifest / 眨眼时间轴会被原地覆盖。
         """
         stem = str(item.get("stem") or "")
+        if not stem:
+            self._log("[错误] 这只桌宠缺少 stem，无法修改")
+            return False
         sku = out_dir.name
         source_dir = DEFAULT_CANON / sku
         src = source_dir / f"{stem}.png"
         msk = source_dir / f"{stem}_mask.png"
-        if not stem or not src.exists() or not msk.exists():
-            self._log(f"[错误] 找不到 {sku}/{stem} 的源图或掩膜，无法修改")
-            self._log("        旧版本生成、源图已被清掉的桌宠只能重新抠图")
-            return False
+        if not src.exists() or not msk.exists():
+            # 分享导入的包只带成品；从成品反推一份源，之后照常编辑 / 覆盖
+            source_dir = self._rebuild_edit_source(out_dir, sku, stem, item)
+            if source_dir is None:
+                self._log(f"[错误] 找不到 {sku}/{stem} 的源图或掩膜，无法修改")
+                self._log("        成品 PNG 也读不到，素材可能已损坏，请重新导入")
+                return False
+            src = source_dir / f"{stem}.png"
+            msk = source_dir / f"{stem}_mask.png"
+            self._log(f"[修改] {sku}/{stem} 是导入的成品，已反推可编辑源；保存会覆盖原素材")
         img = np.array(Image.open(src).convert("RGB"))
         m = cv2.imread(str(msk), cv2.IMREAD_GRAYSCALE)
         if m is None or m.shape[:2] != img.shape[:2]:
