@@ -5003,8 +5003,12 @@ class LaunchUI(QWidget):
 
         # 效果预览工具条：每步做完先在画布上播一遍效果，u 回退、s 完成
         self.pv_bar = QWidget()
-        pb = QHBoxLayout(self.pv_bar)
-        pb.setContentsMargins(0, 4, 0, 4)
+        pv_lay = QVBoxLayout(self.pv_bar)
+        pv_lay.setContentsMargins(0, 2, 0, 2)
+        pv_lay.setSpacing(2)
+        pv_row = QWidget()
+        pb = QHBoxLayout(pv_row)
+        pb.setContentsMargins(0, 2, 0, 0)
         self.pv_label = QLabel("效果预览")
         self.btn_pv_back = QPushButton("回退 (u)")
         self.btn_pv_ok = QPushButton("保存 (s)")
@@ -5033,12 +5037,7 @@ class LaunchUI(QWidget):
         pb.addWidget(self.btn_pv_back)
         pb.addWidget(self.btn_pv_ok)
         pb.addWidget(self.btn_pv_cancel)
-        pb.addSpacing(12)
-        lbl_edge = QLabel("边缘 ±：收紧 / 外扩抠图轮廓")
-        lbl_edge.setStyleSheet("color:#8d99a8;")
-        lbl_edge.setToolTip("「边缘 +」加强切割边界，2 档起把抠图吃掉的发丝补回来；"
-                            "「边缘 −」减弱轮廓锐化，0 = 不处理")
-        pb.addWidget(lbl_edge)
+        pb.addSpacing(10)
         pb.addWidget(self.btn_sharpen_less)
         pb.addWidget(self.lbl_sharpen)
         pb.addWidget(self.btn_sharpen_more)
@@ -5048,6 +5047,12 @@ class LaunchUI(QWidget):
         self.btn_pv_cancel.clicked.connect(lambda: self.canvas._finish(None))
         self.pv_bar.setVisible(False)
         left.addWidget(self.pv_bar)
+        pv_lay.addWidget(pv_row)
+        lbl_edge = QLabel("边缘 ±：只调抠图轮廓的松紧——「+」补回被抠掉的发丝、"
+                          "「−」减弱锐化去白边；0 = 不处理")
+        lbl_edge.setWordWrap(True)
+        lbl_edge.setStyleSheet("color:#8d99a8;font-size:12px;")
+        pv_lay.addWidget(lbl_edge)
 
         # 每步操作条：框选 / 补点 / 眼眶 / 发缕 都能用鼠标点，不必记快捷键
         self.act_bar = QWidget()
@@ -5316,9 +5321,9 @@ class LaunchUI(QWidget):
         lbl_sway_list.setStyleSheet("color:#3e4a5c;font-weight:700;font-size:14px;")
         gs.addWidget(lbl_sway_list)
 
-        self.tb_sway = QTableWidget(0, 6)
+        self.tb_sway = QTableWidget(0, 5)
         self.tb_sway.setHorizontalHeaderLabels(
-            ["类型", "区域", "摆动轴", "幅度", "偏置°", "末端 (x, y)"])
+            ["类型", "区域", "摆动轴", "幅度", "偏置°"])
         self.tb_sway.horizontalHeaderItem(0).setToolTip(
             "头发 / 衣服：两类共用同一套飘动物理")
         self.tb_sway.horizontalHeaderItem(1).setToolTip(
@@ -5331,8 +5336,6 @@ class LaunchUI(QWidget):
         self.tb_sway.horizontalHeaderItem(4).setToolTip(
             "这块区域的常值角度偏置（−45°~+45°）：0 = 只有往返摆动，"
             "正负值让摆动整体偏向一侧")
-        self.tb_sway.horizontalHeaderItem(5).setToolTip(
-            "静止时的末端位置（裁切图坐标），用于算摆动力学方向")
         self.tb_sway.verticalHeader().setVisible(False)
         self.tb_sway.setAlternatingRowColors(True)
         self.tb_sway.setSelectionBehavior(
@@ -5341,15 +5344,13 @@ class LaunchUI(QWidget):
         sv_hdr = self.tb_sway.horizontalHeader()
         # 列宽按面板实际宽度收紧：整表不出横向滚动条，内容多了只上下滚
         sv_hdr.setMinimumSectionSize(30)
-        sv_hdr.setStretchLastSection(True)
-        for col in range(5):
+        for col in range(3):
             sv_hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
-        sv_hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        sv_hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        sv_hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.tb_sway.setColumnWidth(0, 40)
         self.tb_sway.setColumnWidth(1, 56)
         self.tb_sway.setColumnWidth(2, 64)
-        self.tb_sway.setColumnWidth(3, 86)
-        self.tb_sway.setColumnWidth(4, 86)
         self.tb_sway.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.tb_sway.setWordWrap(False)
         self.tb_sway.setHorizontalScrollBarPolicy(
@@ -6575,9 +6576,10 @@ class LaunchUI(QWidget):
                     (315.0, "↘"), (337.5, "337.5°"))
 
     def _sync_sway_table(self):
-        """头发与衣服合并到同一张表：类型 | 区域 | 方向 | 幅度 | 偏置 | 末端。
+        """头发与衣服合并到同一张表：类型 | 区域 | 摆动轴 | 幅度 | 偏置。
 
         行内记住 (kind, 下标)；方向、幅度与偏置都是逐区域参数，直接写回 wisp 字典。
+        静止末端坐标改为行提示，不再单独占一列，避免挤掉横向空间。
         """
         st = self._cut or {}
         rows = []
@@ -6591,6 +6593,12 @@ class LaunchUI(QWidget):
             it = QTableWidgetItem("头发" if kind == "hair" else "衣服")
             it.setData(Qt.ItemDataRole.UserRole, (kind, i))
             it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            try:
+                tip = w.get("tip") or (0, 0)
+                it.setToolTip(f"静止末端（裁切图坐标）："
+                              f"{float(tip[0]):.0f}, {float(tip[1]):.0f}")
+            except (TypeError, ValueError, IndexError):
+                pass
             self.tb_sway.setItem(r, 0, it)
             it1 = QTableWidgetItem(f"第 {i + 1} {unit}")
             it1.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -6600,14 +6608,6 @@ class LaunchUI(QWidget):
                 r, 3, self._amp_cell(kind, i, w.get("amp"), r))
             self.tb_sway.setCellWidget(
                 r, 4, self._bias_cell(kind, i, w.get("bias"), r))
-            try:
-                tip = w.get("tip") or (0, 0)
-                txt = f"{float(tip[0]):.0f}, {float(tip[1]):.0f}"
-            except (TypeError, ValueError, IndexError):
-                txt = "-"
-            it2 = QTableWidgetItem(txt)
-            it2.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.tb_sway.setItem(r, 5, it2)
         self.tb_sway.blockSignals(False)
         self._highlight_selection()
 
@@ -7108,6 +7108,8 @@ class LaunchUI(QWidget):
             it = self.act_lay.takeAt(0)
             w = it.widget()
             if w is not None:
+                # 先摘掉父级立即从版面消失，避免旧按钮和新按钮叠着画
+                w.setParent(None)
                 w.deleteLater()
         specs = {
             "box": [("确认框选", "confirm", "primary"), ("整图", "full"),
@@ -7125,10 +7127,6 @@ class LaunchUI(QWidget):
                       ("撤销", "undo"), ("重来", "reset"),
                       ("跳过", "skip"), ("取消", "escape")],
         }.get(mode, [])
-        if mode == "points" and specs:
-            tip = QLabel("补点后点「重新分割」按当前红 / 蓝点重算抠图")
-            tip.setStyleSheet("color:#8d99a8;")
-            self.act_lay.addWidget(tip)
         for spec in specs:
             label, act = spec[0], spec[1]
             b = QPushButton(label)
