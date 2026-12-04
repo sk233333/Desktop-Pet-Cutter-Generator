@@ -7312,7 +7312,7 @@ class LaunchUI(QWidget):
         specs = {
             "box": [("确认框选", "confirm", "primary"), ("整图", "full"),
                     ("重新框选", "reset"), ("取消", "escape")],
-            "points": [("重新分割", "confirm", "primary"), ("撤销点", "undo"),
+            "points": [("确认分割", "confirm", "primary"), ("撤销点", "undo"),
                        ("清空点", "reset"), ("跳过", "skip"),
                        ("取消", "escape")],
             "eyes": [("闭合眼眶", "confirm", "primary"), ("完成", "done"),
@@ -8132,13 +8132,13 @@ class LaunchUI(QWidget):
                 if has_alpha:
                     print("    已有 alpha，跳过选点")
                 else:
-                    self._step("第 2 步 · 补点（可直接回车跳过）" if first
-                               else "补点精修 · 补完回车重新分割",
+                    self._step("第 2 步 · 补点（可直接回车确认分割）" if first
+                               else "补点精修 · 补完回车确认分割",
                                "只算绿框内的点：左键 = 前景(红)   右键单击 = 背景(蓝)   "
-                               "回车 = 重新分割（r / u / s / ESC）")
+                               "回车 = 确认分割（r / u / s / ESC）")
                     res = self._run_phase(
                         "points",
-                        "绿框内：左键=前景(红)，右键单击=背景(蓝)（右键拖动=平移），回车=重新分割；"
+                        "绿框内：左键=前景(红)，右键单击=背景(蓝)（右键拖动=平移），回车=确认分割；"
                         "直接回车 = 不补点（s = 保留当前掩膜）",
                         box=box, points=pts_list, allow_skip=True)
                     if res is None:
