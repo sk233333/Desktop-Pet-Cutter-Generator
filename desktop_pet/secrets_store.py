@@ -30,6 +30,31 @@ def key_env_name(cfg) -> str:
     return name or "DESKTOP_PET_API_KEY"
 
 
+def keyring_available() -> bool:
+    """``keyring`` 仍是可选依赖；未安装不影响任何读路径。"""
+    return importlib.util.find_spec("keyring") is not None
+
+
+def _keyring_module():
+    if not keyring_available():
+        return None
+    try:
+        return importlib.import_module("keyring")
+    except Exception:                     # noqa: BLE001 - 后端异常按不可用处理
+        return None
+
+
+def _keyring_lookup(name: str) -> str:
+    """不看 ``chat.keyring`` 开关，直接查钥匙串里有没有条目。"""
+    mod = _keyring_module()
+    if mod is None:
+        return ""
+    try:
+        return mod.get_password(SERVICE, name) or ""
+    except Exception:                     # noqa: BLE001
+        return ""
+
+
 def _keyring_key(chat: dict, name: str) -> str:
     if chat.get("keyring") is not True:
         return ""
@@ -141,3 +166,90 @@ def key_source_report(cfg) -> dict:
         "ai_motion_key": bool(motion_key),
         "source": source,
     }
+
+
+def keyring_status(cfg) -> dict:
+    """钥匙串写入面给 UI 的状态：开关 / 依赖 / 是否已有条目；不含 key 内容。"""
+    chat = _chat(cfg)
+    name = key_env_name(cfg)
+    return {
+        "env_name": name,
+        "enabled": chat.get("keyring") is True,
+        "available": keyring_available(),
+        "has_key": bool(_keyring_lookup(name)),
+    }
+
+
+def save_keyring_key(cfg, key: str) -> dict:
+    """把 key 写入系统钥匙串。
+
+    写入要求 ``chat.keyring is True``；返回 ``{"ok", "reason", "detail"}``，
+    不回显、不记录 key 内容。失败时调用方保留 0600 文件作为回退。
+    """
+    chat = _chat(cfg)
+    if chat.get("keyring") is not True:
+        return {"ok": False, "reason": "disabled", "detail": ""}
+    text = str(key or "").strip()
+    if not text:
+        return {"ok": False, "reason": "empty", "detail": ""}
+    mod = _keyring_module()
+    if mod is None:
+        return {"ok": False, "reason": "unavailable", "detail": ""}
+    try:
+        mod.set_password(SERVICE, key_env_name(cfg), text)
+    except Exception as exc:              # noqa: BLE001 - 后端差异大，统一回报
+        detail = f"{type(exc).__name__}: {exc}"[:200]
+        return {"ok": False, "reason": "error", "detail": detail}
+    return {"ok": True, "reason": "ok", "detail": ""}
+
+
+def delete_keyring_key(cfg) -> dict:
+    """删除当前 ``key_env`` 对应的钥匙串条目；条目不存在视为已删除。"""
+    name = key_env_name(cfg)
+    mod = _keyring_module()
+    if mod is None:
+        return {"ok": False, "reason": "unavailable", "detail": ""}
+    try:
+        mod.delete_password(SERVICE, name)
+    except Exception as exc:              # noqa: BLE001
+        if type(exc).__name__ == "PasswordDeleteError" or not _keyring_lookup(name):
+            return {"ok": True, "reason": "missing", "detail": ""}
+        detail = f"{type(exc).__name__}: {exc}"[:200]
+        return {"ok": False, "reason": "error", "detail": detail}
+    return {"ok": True, "reason": "ok", "detail": ""}
+
+
+def migrate_file_key(cfg, delete_source: bool = False) -> dict:
+    """把 ``chat.key_file``（必须 0600）里的 key 迁到钥匙串。
+
+    默认保留源文件，便于钥匙串不可用时回退；``delete_source=True`` 时
+    仅在写入成功后删除源文件。
+    """
+    chat = _chat(cfg)
+    if chat.get("keyring") is not True:
+        return {"ok": False, "reason": "disabled", "detail": ""}
+    raw = str(chat.get("key_file") or "").strip()
+    if not raw:
+        return {"ok": False, "reason": "no_file", "detail": ""}
+    path = Path(os.path.expanduser(raw))
+    try:
+        if not path.is_file():
+            return {"ok": False, "reason": "no_file", "detail": ""}
+        if os.name == "posix" and stat.S_IMODE(path.stat().st_mode) & 0o077:
+            return {"ok": False, "reason": "insecure", "detail": ""}
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return {"ok": False, "reason": "unreadable", "detail": ""}
+    if not text:
+        return {"ok": False, "reason": "empty", "detail": ""}
+    saved = save_keyring_key(cfg, text)
+    if not saved.get("ok"):
+        return saved
+    removed = False
+    if delete_source:
+        try:
+            path.unlink()
+            removed = True
+        except OSError:
+            removed = False
+    return {"ok": True, "reason": "ok", "detail": "", "removed": removed}

@@ -1008,6 +1008,11 @@ class AIPanelDialog(QDialog):
         self.chat_key.setToolTip(
             "填了会写到 ~/.config/desktop_pet/keys/…（0600），配置只记路径；"
             "留空则按环境变量 / 已绑定配置的密钥文件读取")
+        self.chat_keyring_sync = QCheckBox("同时写入系统钥匙串（chat.keyring）")
+        self.chat_keyring_sync.setChecked(chat.get("keyring") is True)
+        self.chat_keyring_sync.setToolTip(
+            "保存模型时把 key 写入系统钥匙串；未安装 keyring 或写入失败时"
+            "保留本地 0600 文件并回退读取，不静默失败。")
         self._profile_name = ""
         self._profile_key_file = ""
         grid.addWidget(self.chat_base, 0, 0, 1, 2)
@@ -1018,6 +1023,16 @@ class AIPanelDialog(QDialog):
         save_model.clicked.connect(self._save_chat_model)
         grid.addWidget(save_model, 2, 1)
         grid.addWidget(self.chat_key, 3, 0, 1, 2)
+        grid.addWidget(self.chat_keyring_sync, 4, 0, 1, 2)
+        ring_row = QHBoxLayout()
+        btn_ring_migrate = QPushButton("迁移已存密钥到钥匙串")
+        btn_ring_migrate.clicked.connect(self._migrate_key_to_keyring)
+        btn_ring_del = QPushButton("删除钥匙串密钥")
+        btn_ring_del.clicked.connect(self._delete_keyring_key)
+        ring_row.addWidget(btn_ring_migrate)
+        ring_row.addWidget(btn_ring_del)
+        ring_row.addStretch(1)
+        grid.addLayout(ring_row, 5, 0, 1, 2)
         lay.addLayout(grid)
 
         saved_row = QHBoxLayout()
@@ -1342,13 +1357,80 @@ class AIPanelDialog(QDialog):
             chat["key_file"] = self._profile_key_file
         else:
             chat.pop("key_file", None)
+        sync_ring = self.chat_keyring_sync.isChecked()
+        chat["keyring"] = sync_ring
         try:
             save_agent_config(cfg)
         except OSError as exc:
             QMessageBox.warning(self, "对话模型", f"写入 agent.json 失败：{exc}")
             return
-        self.status.setText("对话模型已保存；密钥按环境变量 → 本地密钥文件读取。")
+        note = ""
+        if sync_ring and key_text:
+            res = self._secrets_store().save_keyring_key(cfg, key_text)
+            if res.get("ok"):
+                note = "；已写入系统钥匙串"
+            elif res.get("reason") == "unavailable":
+                note = "；系统钥匙串不可用（未安装 keyring），已回退本地 0600 文件"
+            else:
+                note = "；钥匙串写入失败，已回退本地 0600 文件"
+        self.status.setText("对话模型已保存；密钥按环境变量 → 本地密钥文件读取。"
+                            + note)
         self._refresh_status()
+
+    @staticmethod
+    def _secrets_store():
+        try:
+            from . import secrets_store
+        except ImportError:
+            import secrets_store
+        return secrets_store
+
+    def _migrate_key_to_keyring(self):
+        try:
+            from .chat_contract import load_agent_config, save_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config, save_agent_config
+        cfg = load_agent_config()
+        chat = cfg.setdefault("chat", {})
+        if not chat.get("key_file") and self._profile_key_file:
+            chat["key_file"] = self._profile_key_file
+        if self.chat_keyring_sync.isChecked():
+            chat["keyring"] = True
+        res = self._secrets_store().migrate_file_key(cfg)
+        text = {
+            "ok": "已迁移到系统钥匙串（本地 0600 文件保留）",
+            "disabled": "请先勾选「同时写入系统钥匙串」再迁移",
+            "unavailable": "未安装 keyring，已回退本地 0600 文件",
+            "no_file": "没有可迁移的 0600 密钥文件",
+            "insecure": "本地密钥文件权限不是 0600，拒绝迁移",
+            "unreadable": "本地密钥文件读取失败",
+            "empty": "本地密钥文件为空",
+        }.get(str(res.get("reason")), "迁移失败")
+        if res.get("ok") and self.chat_keyring_sync.isChecked():
+            try:
+                save_agent_config(cfg)
+            except OSError:
+                text += "；开关未能写入 agent.json"
+        self.status.setText(text)
+
+    def _delete_keyring_key(self):
+        try:
+            from .chat_contract import load_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config
+        cfg = load_agent_config()
+        ans = QMessageBox.question(
+            self, "删除钥匙串密钥",
+            "从系统钥匙串删除当前环境变量的 key？本地 0600 文件不受影响。")
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        res = self._secrets_store().delete_keyring_key(cfg)
+        text = {
+            "ok": "已从系统钥匙串删除",
+            "missing": "钥匙串里没有该条目",
+            "unavailable": "未安装 keyring，无需删除",
+        }.get(str(res.get("reason")), "删除失败")
+        self.status.setText(text)
 
     def _sku(self) -> str:
         try:
