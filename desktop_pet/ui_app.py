@@ -907,6 +907,25 @@ class GearButton(RoundIconButton):
         p.drawEllipse(c, r * 0.42, r * 0.42)
 
 
+def _routing_tail(cfg) -> str:
+    """面板状态行里的路由摘要；默认关时只显示「路由：关」。"""
+    try:
+        from model_router import route_receipt
+    except ImportError:
+        from .model_router import route_receipt
+    routing = cfg.get("routing") if isinstance(cfg, dict) else None
+    if not (isinstance(routing, dict) and routing.get("enabled") is True):
+        return " · 路由：关"
+    parts = []
+    for task in ("chat", "vision", "reasoning"):
+        item = route_receipt(cfg, task)
+        if item.get("routed"):
+            parts.append(f"{task}={item.get('model') or item.get('provider') or '?'}")
+    if not parts:
+        return " · 路由：开（全部回退）"
+    return " · 路由：开（" + "，".join(parts) + "）"
+
+
 class AIPanelDialog(QDialog):
     """AI 图标入口：对话、模型接口、开关与工具集中在一个面板。
 
@@ -1600,7 +1619,8 @@ class AIPanelDialog(QDialog):
         chat = cfg.get("chat") or {}
         model = str(chat.get("model") or "").strip()
         state = "对话已开" if chat_enabled(cfg) else "对话默认关"
-        self.status.setText(f"{state} · 模型：{model or '未填'}")
+        self.status.setText(f"{state} · 模型：{model or '未填'}"
+                            + _routing_tail(cfg))
 
     # ---------------------------------------------------------------- 工具
     def _build_tools(self) -> QGroupBox:
@@ -1610,6 +1630,7 @@ class AIPanelDialog(QDialog):
             ("办公桌开会…", self._open_meeting_room),
             ("办公专家开会…", self.owner._open_expert_meeting),
             ("娱乐讨论（语音）…", self.owner._open_entertainment_room),
+            ("多模型路由…", self._open_routing),
         ]
         for index, (label, slot) in enumerate(specs):
             btn = QPushButton(label)
@@ -1620,6 +1641,10 @@ class AIPanelDialog(QDialog):
     def _open_meeting_room(self):
         self.owner._open_meeting_room()
 
+    def _open_routing(self):
+        RoutingDialog(self).exec()
+        self._refresh_status()
+
     def closeEvent(self, event):
         worker = self._worker
         if worker is not None:
@@ -1627,6 +1652,107 @@ class AIPanelDialog(QDialog):
             worker.wait(1500)
             self._worker = None
         super().closeEvent(event)
+
+
+class RoutingDialog(QDialog):
+    """多模型路由：按任务写 ``routing.tasks.<task>`` 的 profile / model。"""
+
+    TASKS = (
+        ("chat", "对话", "留空回退 chat 顶层配置。"),
+        ("vision", "视觉", "只换 AI 标注模型名；地址与密钥仍来自 ai_motion.json。"),
+        ("reasoning", "推理", "AI 标注的整理步骤；沿用 agent.json 的接口与密钥。"),
+    )
+
+    def __init__(self, owner=None):
+        super().__init__(owner)
+        self.setWindowTitle("多模型路由")
+        self.resize(660, 340)
+        self.setStyleSheet(PANEL_QSS)
+        try:
+            from chat_contract import load_agent_config
+        except ImportError:
+            from .chat_contract import load_agent_config
+        cfg = load_agent_config()
+        routing = cfg.get("routing") if isinstance(cfg.get("routing"), dict) else {}
+        tasks = routing.get("tasks") if isinstance(routing.get("tasks"), dict) else {}
+        profiles = sorted((cfg.get("profiles") or {}).keys())
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(10)
+        hint = QLabel("按任务选 profile / 模型；留空即回退。默认关，不联网。")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        self.chk_enabled = QCheckBox("启用多模型路由（routing.enabled）")
+        self.chk_enabled.setChecked(routing.get("enabled") is True)
+        lay.addWidget(self.chk_enabled)
+
+        grid = QGridLayout()
+        grid.addWidget(QLabel("任务"), 0, 0)
+        grid.addWidget(QLabel("profile / provider"), 0, 1)
+        grid.addWidget(QLabel("model"), 0, 2)
+        self._rows = {}
+        for row, (key, label, tip) in enumerate(self.TASKS, start=1):
+            entry = tasks.get(key) if isinstance(tasks.get(key), dict) else {}
+            prov = QComboBox()
+            prov.setEditable(True)
+            prov.addItem("")
+            for name in profiles:
+                prov.addItem(name)
+            prov.setCurrentText(str(entry.get("provider") or ""))
+            prov.setToolTip(tip)
+            model = QLineEdit(str(entry.get("model") or ""))
+            model.setPlaceholderText("留空 = 回退")
+            model.setToolTip(tip)
+            tip_label = QLabel(tip)
+            tip_label.setWordWrap(True)
+            tip_label.setStyleSheet("color: #7b8798;")
+            grid.addWidget(QLabel(label), row, 0)
+            grid.addWidget(prov, row, 1)
+            grid.addWidget(model, row, 2)
+            grid.addWidget(tip_label, row, 3)
+            self._rows[key] = (prov, model)
+        grid.setColumnStretch(3, 1)
+        lay.addLayout(grid)
+        lay.addStretch(1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("保存")
+        save.setObjectName("primary")
+        save.clicked.connect(self._save)
+        btns.addWidget(cancel)
+        btns.addWidget(save)
+        lay.addLayout(btns)
+
+    def _save(self):
+        try:
+            from chat_contract import load_agent_config, save_agent_config
+        except ImportError:
+            from .chat_contract import load_agent_config, save_agent_config
+        cfg = load_agent_config()
+        routing = cfg.get("routing")
+        routing = dict(routing) if isinstance(routing, dict) else {}
+        routing["enabled"] = self.chk_enabled.isChecked()
+        tasks = routing.get("tasks")
+        tasks = dict(tasks) if isinstance(tasks, dict) else {}
+        for key, _label, _tip in self.TASKS:
+            entry = tasks.get(key)
+            entry = dict(entry) if isinstance(entry, dict) else {}
+            prov, model = self._rows[key]
+            entry["provider"] = prov.currentText().strip()
+            entry["model"] = model.text().strip()
+            tasks[key] = entry
+        routing["tasks"] = tasks
+        cfg["routing"] = routing
+        try:
+            save_agent_config(cfg)
+        except OSError as exc:
+            QMessageBox.warning(self, "多模型路由", f"写入 agent.json 失败：{exc}")
+            return
+        self.accept()
 
 
 class AIModelButton(RoundIconButton):
@@ -1698,10 +1824,34 @@ class _AIMotionWorker(QThread):
         self.ready.emit(proposal)
 
 
-class _AnnotateWorker(QThread):
-    """W3：只读标注报告，后台线程，不写 manifest。"""
+def _receipt_lines(receipts) -> list[str]:
+    """把按任务回执排成人类可读的行；缺失或坏项跳过。"""
+    labels = {"vision": "视觉", "refine": "推理整理"}
+    states = {"ok": "已用", "skipped": "未配置，已跳过", "failed": "失败"}
+    rows = []
+    for item in receipts or []:
+        if not isinstance(item, dict):
+            continue
+        step = str(item.get("step") or item.get("task") or "")
+        name = labels.get(step, step or "任务")
+        model = str(item.get("model") or "未填")
+        provider = str(item.get("provider") or "回退顶层")
+        state = states.get(str(item.get("status") or ""), "记录")
+        line = f"任务 {name}：{provider} / {model}（{state}）"
+        if item.get("error"):
+            line += f"：{item['error']}"
+        rows.append(line)
+    return rows
 
-    ready = pyqtSignal(object)
+
+class _AnnotateWorker(QThread):
+    """W3：只读标注报告，后台线程，不写 manifest。
+
+    视觉任务出候选；``routing.tasks.reasoning`` 显式配置时再让推理模型
+    整理同一 schema 的草案。两条任务的回执随报告一起返回。
+    """
+
+    ready = pyqtSignal(object, object)
     failed = pyqtSignal(str)
 
     def __init__(self, image_bytes, instruction="", parent=None):
@@ -1710,18 +1860,25 @@ class _AnnotateWorker(QThread):
         self._instruction = instruction
 
     def run(self):
-        from ai_annotate import build_report, routed_config
+        from ai_annotate import (build_report, refine_report, routed_config,
+                                 vision_receipt)
         from ai_motion_contract import AIGenError, load_config
+        from chat_contract import load_agent_config
         try:
-            report = build_report(self._image, routed_config(load_config()),
+            agent_cfg = load_agent_config()
+            config = routed_config(load_config(), agent_cfg)
+            report = build_report(self._image, config,
                                   instruction=self._instruction)
+            receipts = [vision_receipt(config, agent_cfg)]
+            report, refined = refine_report(report, agent_cfg)
+            receipts.append(refined)
         except AIGenError as exc:
             self.failed.emit(str(exc))
             return
         except Exception:                        # noqa: BLE001
             self.failed.emit("AI 标注报告失败；未写入任何文件")
             return
-        self.ready.emit(report)
+        self.ready.emit(report, receipts)
 
 
 class _AIPingWorker(QThread):
@@ -7647,8 +7804,9 @@ class LaunchUI(QWidget):
         self.btn_ai_annotate.setEnabled(False)
         self._annotate_worker = _AnnotateWorker(buf.tobytes(), parent=self)
 
-        def _done(report):
-            self._show_annotate_report(report, white.shape[1], white.shape[0])
+        def _done(report, receipts):
+            self._show_annotate_report(report, white.shape[1], white.shape[0],
+                                       receipts)
 
         def _fail(msg):
             QMessageBox.warning(self, "AI 标注报告", msg)
@@ -7712,16 +7870,22 @@ class LaunchUI(QWidget):
             from expr_frames_ui import ExprFramesDialog
         ExprFramesDialog(self, target).exec()
 
-    def _show_annotate_report(self, report, width, height):
+    def _show_annotate_report(self, report, width, height, receipts=None):
         from ai_annotate import format_report
         dlg = QDialog(self)
         dlg.setWindowTitle("AI 标注报告（只读）")
-        dlg.resize(600, 460)
+        dlg.resize(600, 500)
         v = QVBoxLayout(dlg)
         note = QLabel("只读报告：不写 manifest，不自动判真眼。\n"
                       "请用现有眼眶 / 嘴 / 发缕 / 摆动工具照坐标人工补标。")
         note.setWordWrap(True)
         v.addWidget(note)
+        rows = _receipt_lines(receipts)
+        if rows:
+            route = QLabel("\n".join(rows))
+            route.setWordWrap(True)
+            route.setStyleSheet("color: #7b8798;")
+            v.addWidget(route)
         te = QPlainTextEdit(format_report(report, width, height))
         te.setReadOnly(True)
         v.addWidget(te)

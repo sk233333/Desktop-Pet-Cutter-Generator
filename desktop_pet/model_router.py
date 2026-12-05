@@ -80,3 +80,25 @@ def task_model(cfg, task: str) -> str:
         return ""
     kind = task if task in TASK_KINDS else FALLBACK_TASK
     return str(_task_entry(cfg, kind).get("model") or "").strip()
+
+
+def route_receipt(cfg, task: str = "chat") -> dict:
+    """按任务的只读回执：实际会用的 provider / model 及来源。
+
+    只读，不联网、不写配置；用于界面上显示「哪个任务走了哪套接口」。
+    未知任务按 ``chat`` 处理，与 ``resolve_route`` 保持一致。
+    """
+    kind = task if task in TASK_KINDS else FALLBACK_TASK
+    route = resolve_route(cfg, kind)
+    entry = _task_entry(cfg, kind)
+    routed = bool(route["routed"])
+    return {
+        "task": kind,
+        "provider": str(route["provider"]),
+        "model": str(route["model"]),
+        "routed": routed,
+        "enabled": routing_enabled(cfg),
+        "source": f"routing.tasks.{kind}" if routed else "legacy",
+        "task_provider": str(entry.get("provider") or "").strip(),
+        "task_model": str(entry.get("model") or "").strip(),
+    }

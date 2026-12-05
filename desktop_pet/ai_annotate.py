@@ -10,6 +10,7 @@ W3 选 2：模型只给眼眶 / 嘴 / 发缕 / 摆动分区的候选坐标，人
 from __future__ import annotations
 
 import base64
+import json
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -171,6 +172,85 @@ def routed_config(config: AIMotionConfig, agent_cfg=None,
     if not model or model == config.model:
         return config
     return replace(config, model=model)
+
+
+_REFINE_SYSTEM = (
+    "You normalize a read-only annotation candidate report. Return ONLY a "
+    "JSON object with the same schema: eyes, mouth, hair, sway, warnings. "
+    "Keep only regions that exist in the input, clamp coordinates to 0..1, "
+    "drop duplicated or degenerate regions, and do not invent new regions. "
+    "Do not decide which eyes are real."
+)
+
+
+def vision_receipt(config: AIMotionConfig, agent_cfg=None) -> dict:
+    """视觉任务回执：地址 / 密钥来自 ``ai_motion.json``，只可能换 model。"""
+    try:
+        from model_router import route_receipt
+    except ImportError:  # pragma: no cover
+        from .model_router import route_receipt
+    out = route_receipt(agent_cfg, "vision")
+    routed = bool(out.get("routed"))
+    out.update({
+        "step": "vision",
+        "provider": "ai_motion.json",
+        "model": config.model,
+        "source": "routing.tasks.vision" if routed else "ai_motion.json",
+        "status": "ok",
+    })
+    return out
+
+
+def _reasoning_cfg(agent_cfg: dict) -> dict:
+    """只给本次显式请求打开 chat.enabled；不写回磁盘。"""
+    base = agent_cfg if isinstance(agent_cfg, dict) else {}
+    chat = dict(base.get("chat") or {})
+    chat["enabled"] = True
+    out = dict(base)
+    out["chat"] = chat
+    return out
+
+
+def refine_report(report: AnnotationReport, agent_cfg=None, *,
+                  completer=None) -> tuple[AnnotationReport, dict]:
+    """视觉候选 → 推理模型整理成同一 schema 的草案。
+
+    只在 ``routing.enabled=true`` 且 ``routing.tasks.reasoning`` 显式配置时
+    才发请求；否则原样返回并给 ``status=skipped`` 的回执。失败不静默：
+    保留视觉候选，在 ``warnings`` 与回执里写清原因。
+    """
+    try:
+        from model_router import route_receipt
+    except ImportError:  # pragma: no cover
+        from .model_router import route_receipt
+    receipt = route_receipt(agent_cfg, "reasoning")
+    receipt["step"] = "refine"
+    if not receipt["routed"]:
+        receipt["status"] = "skipped"
+        return report, receipt
+
+    if completer is None:
+        try:
+            from chat_provider import complete_once
+        except ImportError:  # pragma: no cover
+            from .chat_provider import complete_once
+        completer = complete_once
+    try:
+        reply = completer(
+            _reasoning_cfg(agent_cfg), _REFINE_SYSTEM,
+            [{"role": "user",
+              "content": json.dumps(report.to_dict(), ensure_ascii=False)}],
+            task="reasoning")
+        refined = parse_report(str((reply or {}).get("content") or ""))
+    except Exception as exc:                     # noqa: BLE001 —— 显式回执
+        receipt["status"] = "failed"
+        receipt["error"] = str(exc)
+        report.warnings.append(f"推理整理失败：{exc}；已保留视觉候选")
+        return report, receipt
+    if report.warnings:
+        refined.warnings = list(dict.fromkeys(report.warnings + refined.warnings))
+    receipt["status"] = "ok"
+    return refined, receipt
 
 
 def build_report(image_bytes: bytes, config: AIMotionConfig, *,

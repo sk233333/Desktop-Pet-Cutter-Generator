@@ -60,7 +60,7 @@ def test_v033_annotate_routes_vision_model_without_mutating_base():
 
 def test_v033_annotate_worker_uses_routed_config():
     src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
-    assert "routed_config(load_config())" in src
+    assert "routed_config(load_config(), agent_cfg)" in src
 
 
 # ---------------------------------------------------------------- 推理路由
