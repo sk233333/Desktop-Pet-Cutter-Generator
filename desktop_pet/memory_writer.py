@@ -48,6 +48,25 @@ MAX_SLOTS = 5000
 MAX_DETAIL = 80
 RECALL_DETAILS = 3
 MIN_EVENT_SIM = 0.05
+GHOST_MIN_SIM = 0.20
+TRUST_EXPRESSIONS = {
+    "exact": "对方提过：{gist}",
+    "fuzzy": "好像聊过：{gist}；具体细节记不太清了。",
+    "ghost": "印象里确实有过这回事，但具体说不清了。",
+    "none": "这事我没记着。",
+}
+TRUST_TIERS = ("exact", "fuzzy", "ghost", "none")
+MEMORY_QUESTION_RE = re.compile(r"还记[得不]|记得|记不记得|忘[了记]|记不记着")
+# 仅多字近义词；不做单字替换，避免“爱好”“口味”等被误合并。
+_SYNONYM_GROUPS = (
+    ("喜欢", "喜爱", "中意"),
+    ("讨厌", "反感"),
+    ("猫", "猫咪", "小猫"),
+    ("狗", "狗狗", "小狗"),
+    ("居住", "住在"),
+    ("上班", "工作"),
+    ("朋友", "好友"),
+)
 MEETING_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SCOPE_RE = re.compile(r"^[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$")
@@ -354,11 +373,55 @@ def _bigrams(text: str) -> set[str]:
     return {key[i:i + 2] for i in range(len(key) - 1)}
 
 
+def _semantic_text(text: str) -> str:
+    """本地归一化 + 小词表；不引入嵌入模型，也不做单字替换。"""
+    value = unicodedata.normalize("NFKC", str(text or "")).lower()
+    for group in _SYNONYM_GROUPS:
+        canon = group[0]
+        for word in sorted(group[1:], key=len, reverse=True):
+            value = value.replace(word, canon)
+    return value
+
+
 def similarity(left: str, right: str) -> float:
+    """原始字符二元组与归一后二元组取较大值；否定词保留。"""
     a, b = _bigrams(left), _bigrams(right)
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
+    raw = len(a & b) / len(a | b) if a and b else 0.0
+    ca = _bigrams(_semantic_text(left))
+    cb = _bigrams(_semantic_text(right))
+    sem = len(ca & cb) / len(ca | cb) if ca and cb else 0.0
+    return max(raw, sem)
+
+
+def trust_line(tier, gist="") -> str:
+    """四档信任表达由代码查表决定；未知档返回空串。"""
+    template = TRUST_EXPRESSIONS.get(str(tier or "").strip().lower())
+    if not template:
+        return ""
+    if "{gist}" in template:
+        return template.format(gist=str(gist or "")[:MAX_TEXT])
+    return template
+
+
+def _is_memory_question(query) -> bool:
+    return bool(MEMORY_QUESTION_RE.search(str(query or "")))
+
+
+def ghost_entry(entries, query) -> dict | None:
+    """只在无 active 命中时用于 GHOST 档：找已作废但曾存在的条目。"""
+    best, best_score = None, 0.0
+    for entry in entries or []:
+        if not isinstance(entry, dict) or entry.get("active") is not False:
+            continue
+        if entry.get("source") == "inferred" or entry.get("unverified"):
+            continue
+        text = str(entry.get("text") or "")
+        if not text:
+            continue
+        score = similarity(query, text)
+        if score >= GHOST_MIN_SIM and score > best_score:
+            best, best_score = entry, score
+    return best
 
 
 def _clean_entry(raw) -> dict | None:
@@ -989,6 +1052,18 @@ def recall_block(cfg, sku, stem="", query="", tier=None,
                + load_episodes(sku, stem, "meeting", "", root))
     picked = recall(entries, query, 1)
     if not picked:
+        ghost = ghost_entry(entries, query)
+        if ghost is not None:
+            stamp = str(ghost.get("at") or "")
+            scope = stamp[:7] if len(stamp) >= 7 else "unknown"
+            strength = similarity(query, str(ghost.get("text") or ""))
+            line = (f"[recall] tier: ghost | strength: {strength:.2f} | "
+                    f"scope: {scope} | raw: none | source: code")
+            return f"{line}\n{trust_line('ghost')}"
+        if _is_memory_question(query):
+            line = ("[recall] tier: none | strength: 0.00 | "
+                    "scope: unknown | raw: none | source: code")
+            return f"{line}\n{trust_line('none')}"
         return ""
     top = picked[0]
     gist = str(top.get("text") or "")[:MAX_TEXT]
@@ -997,15 +1072,16 @@ def recall_block(cfg, sku, stem="", query="", tier=None,
     strength = similarity(query, gist)
     if tier is None:
         tier = tier_of_entry(top, sku, stem, root)
+    tier = str(tier or "").strip().lower()
+    if tier not in TRUST_TIERS:
+        tier = "fuzzy"
     details = []
-    if str(tier) == "exact":
+    if tier == "exact":
         details = _event_detail_lines(top.get("meeting"), sku, query, root)
     marker = ",".join(str(item.get("id") or "") for item in details) or "none"
-    line = (f"[recall] tier: {str(tier)[:8]} | strength: {strength:.2f} | "
-            f"scope: {scope} | raw: {marker}")
-    if not details:
-        return f"{line}\n{gist}"
-    lines = [line, gist]
+    line = (f"[recall] tier: {tier[:8]} | strength: {strength:.2f} | "
+            f"scope: {scope} | raw: {marker} | source: code")
+    lines = [line, trust_line(tier, gist)]
     for item in details:
         lines.append(
             f"{str(item.get('act') or 'neutral')} "
