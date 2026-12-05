@@ -1501,12 +1501,12 @@ class PetWindow(QWidget):
             self.vel = [0.0, 0.0]
             return
         vx, vy = self.vel
-        # 开启落地回弹时离地就受重力：松手（哪怕轻放）都会落下并触地回弹；
-        # 关闭后只有甩动惯性，停下就原地不动
-        if not self.land_enabled and abs(vx) < 1e-3 and abs(vy) < 1e-3:
+        # 关闭落地回弹 = 原地摆放：松手后不再有任何惯性滑行，
+        # 否则轻放时的残余速度仍会把窗口带偏，做不到精确摆放。
+        if not self.land_enabled:
+            self.vel = [0.0, 0.0]
             return
-        if self.land_enabled:
-            vy += 1500.0 * dt          # 重力
+        vy += 1500.0 * dt          # 重力
         vx *= math.exp(-2.4 * dt)      # 水平阻尼
         x = self.x() + vx * dt
         y = self.y() + vy * dt
@@ -1532,8 +1532,6 @@ class PetWindow(QWidget):
                     vx = 0.0
             if y < g.top():
                 y, vy = g.top(), abs(vy) * 0.3
-        if not self.land_enabled and abs(vx) < 15 and abs(vy) < 15:
-            vx = vy = 0.0
 
         self.vel = [vx, vy]
         self.move(int(round(x)), int(round(y)))
@@ -1650,9 +1648,13 @@ class PetWindow(QWidget):
                 self.pending_blinks = 1
             self.vel = [0.0, 0.0]
         else:
-            # 松手：保留甩动速度，交给惯性 + 重力（落地回弹开启时必然落到地面）
-            self.vel[0] = max(-1600.0, min(1600.0, self.vel[0]))
-            self.vel[1] = max(-1600.0, min(1600.0, self.vel[1]))
+            if self.land_enabled:
+                # 松手：保留甩动速度，交给惯性 + 重力
+                self.vel[0] = max(-1600.0, min(1600.0, self.vel[0]))
+                self.vel[1] = max(-1600.0, min(1600.0, self.vel[1]))
+            else:
+                # 关闭落地回弹：精确摆放，松手即停，不留惯性位移
+                self.vel = [0.0, 0.0]
         self.update()
 
     def mouseDoubleClickEvent(self, event):
@@ -2603,7 +2605,7 @@ def main():
     ap.add_argument("--no-blink", action="store_true", help="关闭眨眼（检测不到眼睛时自动关闭）")
     ap.add_argument("--no-anim", action="store_true", help="关闭呼吸与摇摆")
     ap.add_argument("--no-gaze", action="store_true", help="关闭视线跟随")
-    ap.add_argument("--no-land", action="store_true", help="关闭落地回弹（松手后原地停住，只有惯性）")
+    ap.add_argument("--no-land", action="store_true", help="关闭落地回弹（松手后原地停住，不再有惯性）")
     ap.add_argument("--mcp-stdio", action="store_true",
                     help="启动本地 MCP stdio 服务（默认关；stdout 只走协议）")
     args = ap.parse_args()
