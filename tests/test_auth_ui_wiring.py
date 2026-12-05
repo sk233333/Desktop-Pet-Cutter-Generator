@@ -61,6 +61,12 @@ def test_pet_windows_step_aside_for_settings_and_modal_dialogs():
     assert "self._pets_visible_before" in src
     # 新建的桌宠在锁定期间也不能盖住设置窗口
     assert "if self._pets_locked:" in src
+    # 桌宠空间里点缩略图是显式召唤：锁定期也要把这只重新 show + raise，
+    # 否则刚召唤就被 _sync_pet_visibility 藏掉，看起来像没召唤成功
+    summon = src.split("def _summon_pet", 1)[1].split(
+        "def _rename_pet", 1)[0]
+    assert "win = self._launch_pet(out_dir, item)" in summon
+    assert "win.show()" in summon and "win.raise_()" in summon
     # 恢复可见后要重启 PetPack 定时器，否则桌宠会停在原地、表情不再切换
     assert "pack.start()" in src
     pet = PET_WINDOW.read_text(encoding="utf-8")

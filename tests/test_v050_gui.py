@@ -12,7 +12,7 @@ if str(ROOT / "desktop_pet") not in sys.path:
     sys.path.insert(0, str(ROOT / "desktop_pet"))
 
 pytest.importorskip("PyQt6")
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 import memory_ui  # noqa: E402
 import chat_contract  # noqa: E402
@@ -161,7 +161,8 @@ def test_memory_window_switches_write_config(tmp_path, monkeypatch):
         win.close()
 
 
-def test_memory_window_relation_init_and_fix(tmp_path, monkeypatch):
+def test_memory_window_relation_is_read_only(tmp_path, monkeypatch):
+    """关系页只能看，心数只能靠聊天涨；不提供任何手动改入口。"""
     app = QApplication.instance() or QApplication([])  # noqa: F841
     _no_user_config(monkeypatch)
     data = {"hearts": {"owner": 2}, "familiarity": {"owner": 0},
@@ -172,26 +173,18 @@ def test_memory_window_relation_init_and_fix(tmp_path, monkeypatch):
     monkeypatch.setattr(memory_ui, "load_relations", lambda *a, **k: data)
     monkeypatch.setattr(memory_ui, "relation_path",
                         lambda *a, **k: tmp_path / "demo__idle.json")
-
-    def fake_ensure(sku, stem="", peers=(), root=None):
-        data["hearts"]["owner"] = 2
-        data["sources"]["owner"] = "code"
-        return data
-
-    saved = {}
-    monkeypatch.setattr(memory_ui, "ensure_relations", fake_ensure)
-    monkeypatch.setattr(memory_ui, "save_relations",
-                        lambda d, root=None: saved.update(d) or True)
     win = memory_ui.MemoryWindow(None, skus=["demo--idle"], current="demo--idle")
     try:
-        win._init_relations()
-        assert "已初始化" in win.status.text()
-        win.cb_rel_target.setCurrentIndex(0)      # 主人
-        win.spin_hearts.setValue(4)
-        win._fix_hearts()
-        assert data["hearts"]["owner"] == 4
-        assert data["sources"]["owner"] == "user_explicit"
-        assert saved.get("hearts", {}).get("owner") == 4
-        assert "已校正" in win.status.text()
+        # 手动心数相关的控件与方法都不该再存在
+        assert not hasattr(win, "spin_hearts")
+        assert not hasattr(win, "cb_rel_target")
+        assert not hasattr(win, "_fix_hearts")
+        assert not hasattr(win, "_init_relations")
+        text = "\n".join(win.list_rel.item(i).text()
+                         for i in range(win.list_rel.count()))
+        assert "对 owner：2 心" in text
+        btn_texts = [b.text() for b in win.findChildren(QPushButton)]
+        assert "校正心数" not in btn_texts
+        assert "初始化关系" not in btn_texts
     finally:
         win.close()

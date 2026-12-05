@@ -7,7 +7,7 @@
 * ``memory_store`` 的「记住…」条目（``<sku>--<stem>`` 单文件）；
 * ``memory_writer`` 的 episodes（``<sku>__<stem>__owner|pet|meeting.json``）。
 
-关系页只读展示双向心数与已知故事，并提供手动校正 / 初始化入口。
+关系页只读展示双向心数与已知故事；心数只随对话提升，不提供手动修改入口。
 所有数据仍只落 ``~/.config/desktop_pet/`` 下的 0600 文件，不新增状态源。
 """
 
@@ -26,18 +26,16 @@ try:
     from .memory_writer import (clear_episodes, clear_raw, delete_raw_at,
                                 list_episode_files, load_episodes, raw_records,
                                 save_episodes, scope_key)
-    from .relation_store import (ensure_relations, familiarity_of, hearts_of,
-                                 load_relations, relation_path, save_relations,
-                                 set_hearts, source_of, target_key)
+    from .relation_store import (familiarity_of, hearts_of, load_relations,
+                                 relation_path, source_of, target_key)
 except ImportError:
     from memory_store import (append_memory, clear_memory, delete_entries,
                               list_skus, load_memory, update_entry)
     from memory_writer import (clear_episodes, clear_raw, delete_raw_at,
                                list_episode_files, load_episodes, raw_records,
                                save_episodes, scope_key)
-    from relation_store import (ensure_relations, familiarity_of, hearts_of,
-                                load_relations, relation_path, save_relations,
-                                set_hearts, source_of, target_key)
+    from relation_store import (familiarity_of, hearts_of, load_relations,
+                                relation_path, source_of, target_key)
 
 
 def _stamp(at: str) -> str:
@@ -170,27 +168,11 @@ class MemoryWindow(QWidget):
         rel_lay = QVBoxLayout(relation_page)
         rel_lay.setContentsMargins(0, 8, 0, 0)
         rel_lay.addWidget(QLabel(
-            "心数只读，由代码维护；只有手动校正会写 source: user_explicit。"))
+            "心数只读，只能靠对话逐步提升；这里不提供手动修改。"))
         self.list_rel = QListWidget()
         self.list_rel.setWordWrap(True)
         rel_lay.addWidget(self.list_rel, 1)
         fix = QHBoxLayout()
-        fix.addWidget(QLabel("对"))
-        self.cb_rel_target = QComboBox()
-        self.cb_rel_target.setMinimumWidth(120)
-        self.cb_rel_target.currentIndexChanged.connect(self._on_target_changed)
-        fix.addWidget(self.cb_rel_target)
-        self.spin_hearts = QSpinBox()
-        self.spin_hearts.setRange(0, 5)
-        self.spin_hearts.setValue(2)
-        fix.addWidget(self.spin_hearts)
-        btn_fix = QPushButton("校正心数")
-        btn_fix.clicked.connect(self._fix_hearts)
-        fix.addWidget(btn_fix)
-        btn_init = QPushButton("初始化关系")
-        btn_init.setToolTip("建立「对主人 2 心」；已有记录不会被覆盖。")
-        btn_init.clicked.connect(self._init_relations)
-        fix.addWidget(btn_init)
         fix.addStretch(1)
         btn_rel_refresh = QPushButton("刷新")
         btn_rel_refresh.clicked.connect(self._reload_relations)
@@ -371,23 +353,18 @@ class MemoryWindow(QWidget):
     def _reload_relations(self):
         key = self._current_key()
         self.list_rel.clear()
-        self.cb_rel_target.blockSignals(True)
-        self.cb_rel_target.clear()
         if not key:
-            self.cb_rel_target.blockSignals(False)
             return
         sku, stem = self._split_key(key)
         if relation_path(sku, stem) is None:
-            self.cb_rel_target.blockSignals(False)
             return
         data = load_relations(sku, stem)
         hearts = data.get("hearts") or {}
         if not hearts:
             item = QListWidgetItem(
-                "还没有关系记录；点「初始化关系」建立「对主人 2 心」。")
+                "还没有关系记录；开始对话后会自动建立「对主人 2 心」。")
             item.setForeground(QColor("#7b8798"))
             self.list_rel.addItem(item)
-        self.cb_rel_target.addItem("主人", "owner")
         for target, value in sorted(hearts.items()):
             source = source_of(data, target)
             fam = familiarity_of(data, target)
@@ -403,57 +380,12 @@ class MemoryWindow(QWidget):
             if source == "user_explicit":
                 item.setForeground(QColor("#2f7d4f"))
             self.list_rel.addItem(item)
-            if target != "owner":
-                label = str(target).split("::", 1)[-1] or str(target)
-                self.cb_rel_target.addItem(label, target)
         known = data.get("known_lore") or []
         if known:
             hint = QListWidgetItem(
                 f"已知对方故事 {len(known)} 条（只代表「知道」，不会自动进 prompt）")
             hint.setForeground(QColor("#7b8798"))
             self.list_rel.addItem(hint)
-        self.cb_rel_target.setCurrentIndex(0)
-        self.cb_rel_target.blockSignals(False)
-        self.spin_hearts.blockSignals(True)
-        self.spin_hearts.setValue(hearts_of(data, "owner"))
-        self.spin_hearts.blockSignals(False)
-
-    def _on_target_changed(self):
-        key = self._current_key()
-        target = str(self.cb_rel_target.currentData() or "owner")
-        if not key:
-            return
-        sku, stem = self._split_key(key)
-        data = load_relations(sku, stem)
-        self.spin_hearts.blockSignals(True)
-        self.spin_hearts.setValue(hearts_of(data, target))
-        self.spin_hearts.blockSignals(False)
-
-    def _fix_hearts(self):
-        key = self._current_key()
-        if not key:
-            return
-        sku, stem = self._split_key(key)
-        target = str(self.cb_rel_target.currentData() or "owner")
-        data = load_relations(sku, stem)
-        if not set_hearts(data, target, int(self.spin_hearts.value()),
-                          "user_explicit"):
-            self.status.setText("没有写入：心数与当前相同。")
-            return
-        save_relations(data)
-        self.status.setText(f"已校正：对 {target} "
-                            f"{int(self.spin_hearts.value())} 心。")
-        self._reload_relations()
-
-    def _init_relations(self):
-        key = self._current_key()
-        if not key:
-            return
-        sku, stem = self._split_key(key)
-        data = ensure_relations(sku, stem)
-        self.status.setText(
-            f"已初始化：对主人 {hearts_of(data, 'owner')} 心。")
-        self._reload_relations()
 
     def _edit_persona(self):
         key = self._current_key()

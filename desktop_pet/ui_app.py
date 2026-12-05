@@ -6524,10 +6524,18 @@ class LaunchUI(QWidget):
     def _summon_pet(self, out_dir: Path, item: dict):
         """点缩略图：把已经生成好的桌宠直接放回桌面。"""
         try:
-            self._launch_pet(out_dir, item)
+            win = self._launch_pet(out_dir, item)
         except Exception as exc:
             self._log(f"[错误] 召唤桌宠失败：{exc}")
             return
+        if self._pets_locked:
+            # 桌宠空间开着时全局锁会藏桌宠；但点图是显式召唤，
+            # 这一只必须立刻露在空间窗口之上，不然看起来像没召唤成功。
+            try:
+                win.show()
+                win.raise_()
+            except RuntimeError:      # 窗口已销毁
+                pass
         name = item.get("label") or item.get("stem")
         self._log(f"[桌宠空间] 已召唤 {name} 到桌面")
 
