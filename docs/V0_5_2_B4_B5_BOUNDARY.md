@@ -72,7 +72,8 @@ source_doc: "记忆功能缺口补充执行文档 §2 B4 / B5"
 - skill 是**声明式 JSON**，不是可执行插件；不 `exec`、不 `eval`、
   不加载任意 Python，避免把配置目录变成代码执行面。
 - 存放：`~/.config/desktop_pet/skills/<kind>/<name>.json`（0600）。
-- 选中：`agent.json` 的 `skills.persona` / `skills.memory`；空 = 内置默认。
+- 选中：`agent.json` 的 `skills.persona` / `skills.memory`；缺省 /
+  未写 = `persona_form` / `memory_default`，显式空串 = 关闭。
 - 内置 skill 不落盘，作为只读候选；同名安装文件覆盖内置。
 
 ### 2.2 封闭 schema

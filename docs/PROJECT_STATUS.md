@@ -90,7 +90,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
     模糊档不泄露新人名 / 日期 / 型号，无命中只回标签 + gist。
   - B5 skill：声明式 JSON（不执行代码）的 `persona` / `memory` skill，
     可安装、卸载、选择与替换；内置 4 个；`agent.json` 新增 `skills` 白名单键，
-    AI 面板新增「人设 / 记忆 skill…」入口。默认空选择时行为与旧版一致。
+    AI 面板新增「人设 / 记忆 skill…」入口。默认选中 `persona_form` / `memory_default`。
 - 未验证：真实模型下的表达效果、真实用户对话的长期记忆质量；只做了离线单测。
 - 保护 7 项（6 个代码文件 + `.github/workflows/tests.yml`）相对 `v0.4.0` 零 diff；
   `build-exe.yml` / `release-exe.yml` 是后续已授权的 Windows 打包新增，不计入基线；
@@ -230,7 +230,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | FEAT-AI-017 | 运行时多 Agent 多轮讨论（只出文本，不写状态、不写盘；表态识别支持「核对」之后的后置「同意」） | 模块 API | `multi_agent_runtime.py` | `test_multi_agent_runtime.py`（38） |
 | FEAT-AI-018 | 服务端联网搜索开关（`chat.search` 默认关；`{field,value}` / profile / SKU / 单只桌宠 / 会议角色可覆盖；桌宠空间 AI 菜单一键 1-token 探测） | `chat.search` / AI 菜单 | `chat_provider.py`, `chat_contract.py`, `meeting.py`, `ui_app.py` | `test_chat_a1.py` |
 | FEAT-AI-019 | 记忆印象层：信任表达四档（`source: code`）、GHOST 档、语义去重、episodes 语义召回；模糊档不泄露新人名 / 日期 / 型号 | 自动注入 `[recall]` | `memory_writer.py`, `chat_worker.py` | `test_v052_b4_memory_impression.py`（10） |
-| FEAT-AI-020 | 可安装可替换的声明式人设 / 记忆 skill（JSON，不执行代码；内置 4 个；默认空选择时行为不变） | AI 面板「人设 / 记忆 skill…」 | `skills.py`, `persona_card.py`, `persona_context.py`, `chat_contract.py`, `ui_app.py` | `test_v052_b5_skills.py`（12） |
+| FEAT-AI-020 | 可安装可替换的声明式人设 / 记忆 skill（JSON，不执行代码；内置 4 个；默认选中 `persona_form` / `memory_default`） | AI 面板「人设 / 记忆 skill…」 | `skills.py`, `persona_card.py`, `persona_context.py`, `chat_contract.py`, `ui_app.py` | `test_v052_b5_skills.py`（12） |
 
 ### 1.5 MCP / Trae
 

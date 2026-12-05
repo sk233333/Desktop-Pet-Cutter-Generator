@@ -82,7 +82,7 @@
 | 人设卡 | 按 SKU 读只读白名单，注入 `[persona]` 短段；默认关 | `persona_card.py`、`chat_contract.py` |
 | 长期记忆 | 按 SKU + stem 存储，`remember` 语义触发；可查看 / 编辑 / 删除 | `memory_store.py`、`memory_ui.py` |
 | 记忆印象层（v0.5.2） | 信任表达四档（`source: code`）、GHOST 档、本地语义去重、episodes 语义召回；模糊档不编新人名 / 日期 / 型号 | `memory_writer.py`、`chat_worker.py` |
-| 人设 / 记忆 skill（v0.5.2） | 声明式 JSON，可安装 / 替换 / 卸载；默认空选择时与旧版一致；不执行代码 | `skills.py`、`persona_card.py`、`ui_app.py` |
+| 人设 / 记忆 skill（v0.5.2） | 声明式 JSON，可安装 / 替换 / 卸载；默认选中 `persona_form` / `memory_default`；不执行代码 | `skills.py`、`persona_card.py`、`ui_app.py` |
 | 当前时间注入 | system prompt 带本地日期与星期 | `chat_contract.py` |
 | 接口绑定 | 每只桌宠可绑不同 provider / model | `chat_contract.py`、`ui_app.py` |
 | 联网搜索 | `chat.search` 默认关，可全局 / profile / SKU / 单只 / 会议角色覆盖 | `chat_provider.py` |
@@ -179,7 +179,7 @@ flowchart LR
 | `chat.search` | `false` | 服务端联网搜索开关；可 `true` 或 `{field,value}` |
 | `chat.json_mode` | `object` | 是否要求 JSON 回复；搜索开启时不发送 |
 | `persona.enabled` | `false` | 是否注入人设卡 |
-| `skills.persona` / `skills.memory` | 空 | 选择已安装的人设 / 记忆 skill；空 = 保持旧行为 |
+| `skills.persona` / `skills.memory` | `persona_form` / `memory_default` | 选择已安装的人设 / 记忆 skill；显式空串 = 关闭 |
 | `routing.enabled` | `false` | 多模型路由 |
 | `agent.enabled` | `false` | 本地 Agent 循环 |
 | `mcp.allow_ask` | `false` | 是否允许 MCP `ask_pet` |
