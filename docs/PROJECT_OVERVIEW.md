@@ -23,7 +23,7 @@
 
 | 项 | 当前值 |
 |---|---|
-| 分支状态 | 本地 HEAD `c506450`，领先 `origin/main = b08954c` 共 8 个 commit；**未推送**（push 需用户显式授权） |
+| 分支状态 | 本地领先 `origin/main = b08954c` 共 10 个 commit；**未推送**（HEAD 以 `git log -1` 为准；push 需用户显式授权） |
 | 测试 | `862 passed`（离屏，含 PyQt6 GUI 用例，GUI 64 条） |
 | Qt-free（真干净 venv 实测） | `/tmp/petvenv_c1`（Python 3.10.12，CI 五包，无 PyQt6；`import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下 `830 passed / 9 skipped / 0 failed`；**C-1 已闭合**。9 个 skip 为 GUI 模块与既有 PyQt6 依赖用例，不是失败 |
 | GUI 用例 | 64 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` + `tests/test_v050_gui.py` |

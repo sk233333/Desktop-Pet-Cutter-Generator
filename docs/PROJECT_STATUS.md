@@ -6,7 +6,7 @@ source_of_truth: code + tests, not roadmap
 status_enum: [released_reviewed, local_unreviewed, open_tier1, waiting_conditions, waiting_authorization, wont_fix]
 branch_state: committed_local_unpushed
 review_state: released_v0_5_0
-local_head: c506450      # 领先 origin/main b08954c 共 8 个 commit，未推送；推送需用户显式授权
+local_head: 668d6de      # 功能 + 首版文档提交；本文件订正提交紧随其后，实际 HEAD 用 git log -1；本地领先 origin/main 共 10 个 commit 未推送
 baseline:
   scope: release_v0_5_0
   scope_note: "v0.5.0 功能提交 5a79e7c；文档回执提交 a838e88 并打 annotated 标签 v0.5.0。状态真源以 main 最新 docs 提交为准（前一批 fa62633，本批见 git log -1），不以 v0.5.0 tag 为准；按 tag clone 得到订正前快照。"
@@ -36,7 +36,7 @@ tests:
   fake_pyqt_sim: "v0.5.0 时点 PYTHONPATH 空 PyQt6 包模拟：768 passed / 5 skipped / 2 failed / 2 collection errors；仅解释 skip 记账差异，不作为验收证据"
   skipped_modules: 2     # 干净 venv 下两个模块级 skip：test_pet_window_mouth / test_v050_gui
   delta_note: "v0.5.2 全量 862；B4 印象层 10 项 + B5 skill 12 项；保护 7 项零 diff"
-  release_receipt: "本地未推送 c506450: 862 passed（离屏）；GUI 64 passed；干净 venv /tmp/petvenv_c1 830/9/0，C-1 已闭合"
+  release_receipt: "本地未推送 HEAD 668d6de: 862 passed（离屏）；GUI 64 passed；干净 venv /tmp/petvenv_c1 830/9/0，C-1 已闭合"
 counts:
   unique_features: 73
   origin_main_reviewed: 41   # 1cfa1d7 已放行范围内
@@ -78,7 +78,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 ### v0.5.2 本地回执（2026-12-05，未推送）
 
 - 功能提交：`15e5b09 feat(memory): 增加印象层四档表达、GHOST 档与本地语义去重`、
-  `c506450 feat(skills): 增加可安装可替换的人设与记忆 skill`；文档提交随后独立一批。
+  `c506450 feat(skills): 增加可安装可替换的人设与记忆 skill`；文档提交 `668d6de` 独立一批。
 - 测试：`QT_QPA_PLATFORM=offscreen python3 -m pytest -q` → **862 passed**
   （v0.5.0 基线 796 + 历史批次，本批新增 B4 10 项 / B5 12 项）；
   GUI 64 passed。真干净 venv `/tmp/petvenv_c1`（Python 3.10.12，CI 五包，
@@ -353,7 +353,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | ISSUE-010 | low | 扇出 | 取消只阻止后续 Agent，当前请求要等超时 | 状态栏会说明 | `multi_agent_ui.py` |
 | ISSUE-011 | low | 测试 | 干净 venv 无 PyQt6，GUI 测试模块被跳过 | Qt-free 逻辑测试仍全跑 | `tests/` |
 | ISSUE-012 | medium | 测试 | 无真实 API / 真实权重端到端，只有 fake / 注入 opener | 需要在有 key 的环境手工验 | `tests/` |
-| ISSUE-013 | medium | 版本 | 本地已有 8 个 commit 未推送（HEAD `c506450`） | 已本地提交；push 需用户显式授权 | git |
+| ISSUE-013 | medium | 版本 | 本地已有 10 个 commit 未推送（HEAD 以 `git log -1` 为准） | 已本地提交；push 需用户显式授权 | git |
 | ISSUE-014 | low | 中间帧 | 帧预算只查单帧，不查总帧数×体积 | 8 帧上限 + 单帧预算 | `expr_frames_build.py` |
 | ISSUE-015 | low | 聊天记录 | 导出固定整个 SKU，UTF-8 纯文本 | 需要可按勾选导出 | `chat_history_ui.py` |
 
@@ -393,21 +393,21 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 
 ## 5. 机器可读摘要
 
-> 订正（2026-12-05）：`baseline` 已更新为本地 HEAD `c506450` / `origin/main = b08954c`
-> （领先 8 个 commit，未推送）；v0.5.0 时点快照与 tag 现值见 `correction_2026_12_04`。
+> 订正（2026-12-05）：baseline 指向本地未推送批次（写作 HEAD `668d6de`，本订正提交后以
+> `git log -1` 为准；领先 `origin/main = b08954c` 共 10 个 commit）；v0.5.0 时点快照与 tag 现值见 `correction_2026_12_04`。
 
 ```json
 {
   "project": "Desktop-Pet-Cutter-Generator",
   "date": "2026-12-05",
-  "baseline": {"origin_main": "b08954c", "head": "c506450", "tags": 10, "tags_remote": 10, "worktree": "docs_batch_pending",
-               "local_head": "c506450", "commits_ahead": 8, "pushed": false},
+  "baseline": {"origin_main": "b08954c", "head": "668d6de", "tags": 10, "tags_remote": 10, "worktree": "clean",
+               "local_head": "668d6de（本文件订正提交后以 git log -1 为准）", "commits_ahead": 10, "pushed": false},
   "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-05",
             "passed": 862, "gui_passed": 64,
             "clean_venv": "830 passed / 9 skipped / 0 failed（/tmp/petvenv_c1，Python 3.10.12，无 PyQt6，MPLBACKEND=Agg）",
             "c1_status": "已闭合：0 failed；9 个 skip 节点为 GUI 模块与既有 PyQt6 依赖用例",
             "fake_pyqt_sim": "v0.5.0 时点模拟 768 passed / 5 skipped / 2 failed / 2 collection errors；非验收证据",
-            "failed": 0, "skipped_gui_modules": 2, "release_receipt": "本地 c506450: 862 passed（离屏）/ GUI 64；干净 venv 830/9/0"},
+            "failed": 0, "skipped_gui_modules": 2, "release_receipt": "本地 HEAD 668d6de: 862 passed（离屏）/ GUI 64；干净 venv 830/9/0"},
   "counts": {"unique_features": 73, "origin_main_reviewed": 41,
              "local_unreviewed": 32, "open_tier1": 0,
              "waiting_conditions": 5, "waiting_authorization": 0,
@@ -440,7 +440,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   "scope": "release_v0_5_0 + v0.5.2 本地批次",
   "review_state": "released_v0_5_0",
   "commit_state": "committed_local_unpushed",
-  "top_blockers": ["本地 8 个 commit 未推送，push 需用户显式授权"]
+  "top_blockers": ["本地 10 个 commit 未推送，push 需用户显式授权"]
 }
 ```
 
