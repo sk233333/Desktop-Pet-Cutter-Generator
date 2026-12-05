@@ -37,6 +37,10 @@
       "reasoning": {"provider": "", "model": ""}
     }
   },
+  "skills": {
+    "persona": "",
+    "memory": ""
+  },
   "skus": {
     "<sku 字符串 = assets/* 目录名>": {
       "name": "小灰",

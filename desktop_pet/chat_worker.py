@@ -302,7 +302,8 @@ class ChatWorker(QThread):
         rel_block, lore_block = context_blocks(
             self.cfg, self.sku, self.stem, user_text)
         memories = list(self.memories or [])
-        if memory_writer.auto_write_enabled(self.cfg):
+        if (memory_writer.auto_write_enabled(self.cfg)
+                and memory_writer.recall_skill_enabled(self.cfg)):
             try:
                 block = memory_writer.recall_block(
                     self.cfg, self.sku, self.stem, user_text)

@@ -41,7 +41,8 @@ from PyQt6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication,
                              QFrame, QGridLayout, QGraphicsItem, QGraphicsScene,
                              QGraphicsSimpleTextItem, QGraphicsView, QGroupBox,
                              QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-                             QLineEdit, QMessageBox, QPlainTextEdit,
+                             QLineEdit, QListWidget, QListWidgetItem,
+                             QMessageBox, QPlainTextEdit,
                              QProgressBar, QPushButton,
                              QScrollArea, QMenu,
                              QSizePolicy, QSlider, QSpinBox, QStackedWidget, QStyle,
@@ -1630,6 +1631,7 @@ class AIPanelDialog(QDialog):
             ("办公桌开会…", self._open_meeting_room),
             ("办公专家开会…", self.owner._open_expert_meeting),
             ("娱乐讨论（语音）…", self.owner._open_entertainment_room),
+            ("人设 / 记忆 skill…", self._open_skills),
             ("多模型路由…", self._open_routing),
         ]
         for index, (label, slot) in enumerate(specs):
@@ -1640,6 +1642,10 @@ class AIPanelDialog(QDialog):
 
     def _open_meeting_room(self):
         self.owner._open_meeting_room()
+
+    def _open_skills(self):
+        SkillsDialog(self).exec()
+        self._refresh_status()
 
     def _open_routing(self):
         RoutingDialog(self).exec()
@@ -1751,6 +1757,128 @@ class RoutingDialog(QDialog):
             save_agent_config(cfg)
         except OSError as exc:
             QMessageBox.warning(self, "多模型路由", f"写入 agent.json 失败：{exc}")
+            return
+        self.accept()
+
+
+class SkillsDialog(QDialog):
+    """人设 / 记忆 skill：选择、从文件安装、删除。只读声明式 JSON，不执行代码。"""
+
+    def __init__(self, owner=None):
+        super().__init__(owner)
+        self.setWindowTitle("人设 / 记忆 skill")
+        self.resize(660, 460)
+        self.setStyleSheet(PANEL_QSS)
+        try:
+            from . import skills
+            from .chat_contract import load_agent_config
+        except ImportError:
+            import skills                       # noqa: F401
+            from chat_contract import load_agent_config
+        self._skills = skills
+        cfg = load_agent_config()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(10)
+        hint = QLabel("skill 是声明式 JSON，只影响 prompt 与蒸馏节奏；"
+                      "不执行任何代码。留空 = 内置默认。")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        grid = QGridLayout()
+        grid.addWidget(QLabel("人设 skill"), 0, 0)
+        self.persona = QComboBox()
+        grid.addWidget(self.persona, 0, 1)
+        grid.addWidget(QLabel("记忆 skill"), 1, 0)
+        self.memory = QComboBox()
+        grid.addWidget(self.memory, 1, 1)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+
+        self.listing = QListWidget()
+        lay.addWidget(self.listing, 1)
+        btns = QHBoxLayout()
+        install = QPushButton("从文件安装…")
+        install.clicked.connect(self._install)
+        remove = QPushButton("删除选中")
+        remove.clicked.connect(self._remove)
+        btns.addWidget(install)
+        btns.addWidget(remove)
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("保存")
+        save.setObjectName("primary")
+        save.clicked.connect(self._save)
+        btns.addWidget(cancel)
+        btns.addWidget(save)
+        lay.addLayout(btns)
+        self._refresh(self._skills.selected_name(cfg, "persona"),
+                      self._skills.selected_name(cfg, "memory"))
+
+    def _refresh(self, persona=None, memory=None):
+        if persona is None:
+            persona = self.persona.currentData() or ""
+        if memory is None:
+            memory = self.memory.currentData() or ""
+        for combo, kind, empty in ((self.persona, "persona", "（不启用）"),
+                                   (self.memory, "memory", "（默认）")):
+            combo.clear()
+            combo.addItem(empty, "")
+            for skill in self._skills.list_skills(kind):
+                combo.addItem(skill.get("name") or "", skill.get("name"))
+        self.persona.setCurrentIndex(max(0, self.persona.findData(persona)))
+        self.memory.setCurrentIndex(max(0, self.memory.findData(memory)))
+        self.listing.clear()
+        for skill in self._skills.list_skills():
+            tag = "内置" if skill.get("builtin") else "已安装"
+            item = QListWidgetItem(
+                f"{skill['kind']} · {skill['name']} — "
+                f"{skill.get('title') or ''}（{tag}）")
+            item.setData(Qt.ItemDataRole.UserRole,
+                         (skill["kind"], skill["name"],
+                          bool(skill.get("builtin"))))
+            self.listing.addItem(item)
+
+    def _install(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 skill JSON", "", "JSON (*.json)")
+        if not path:
+            return
+        ok, info = self._skills.install_skill(path)
+        if not ok:
+            QMessageBox.warning(self, "安装 skill", info)
+            return
+        self._refresh()
+        QMessageBox.information(self, "安装 skill", f"已安装：{info}")
+
+    def _remove(self):
+        item = self.listing.currentItem()
+        if item is None:
+            return
+        kind, name, builtin = item.data(Qt.ItemDataRole.UserRole)
+        if builtin:
+            QMessageBox.information(self, "删除 skill", "内置 skill 不能删除。")
+            return
+        answer = QMessageBox.question(
+            self, "删除 skill", f"删除已安装的 {kind}/{name}？")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._skills.uninstall_skill(kind, name)
+        self._refresh()
+
+    def _save(self):
+        try:
+            from .chat_contract import load_agent_config, save_agent_config
+        except ImportError:
+            from chat_contract import load_agent_config, save_agent_config
+        cfg = load_agent_config()
+        cfg["skills"] = {"persona": self.persona.currentData() or "",
+                         "memory": self.memory.currentData() or ""}
+        try:
+            save_agent_config(cfg)
+        except OSError as exc:
+            QMessageBox.warning(self, "保存 skill", f"写入 agent.json 失败：{exc}")
             return
         self.accept()
 

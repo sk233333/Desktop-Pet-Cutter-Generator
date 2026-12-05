@@ -364,7 +364,7 @@ def load_agent_config(path=None) -> dict:
            "persona": {}, "web_search": {}, "entertainment": {},
            "persona_v5": dict(_DEFAULT_PERSONA_V5),
            "memory_autowrite": dict(_DEFAULT_MEMORY),
-           "relation": {}}
+           "relation": {}, "skills": {}}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -384,7 +384,7 @@ def load_agent_config(path=None) -> dict:
     for key in ("profiles", "skus", "agent", "voice", "cloud",
                 "multi_agent", "weights", "routing", "mcp", "persona",
                 "web_search", "entertainment", "persona_v5",
-                "memory_autowrite", "relation"):
+                "memory_autowrite", "relation", "skills"):
         if isinstance(data.get(key), dict):
             cfg[key] = data[key]
     mem = data.get("memory_autowrite")

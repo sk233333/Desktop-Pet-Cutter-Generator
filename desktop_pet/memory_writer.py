@@ -106,7 +106,33 @@ def distill_every(cfg) -> int:
         value = int(raw)
     except (TypeError, ValueError):
         value = DEFAULT_DISTILL_EVERY
-    return max(MIN_DISTILL_EVERY, min(MAX_DISTILL_EVERY, value))
+    value = max(MIN_DISTILL_EVERY, min(MAX_DISTILL_EVERY, value))
+    try:
+        from .skills import memory_distill_every
+    except ImportError:
+        try:
+            from skills import memory_distill_every
+        except ImportError:
+            return value
+    try:
+        return memory_distill_every(cfg, value)
+    except Exception:
+        return value
+
+
+def recall_skill_enabled(cfg) -> bool:
+    """已选记忆 skill 的 ``recall=false`` 时，单聊不注入召回段。"""
+    try:
+        from .skills import memory_recall_enabled
+    except ImportError:
+        try:
+            from skills import memory_recall_enabled
+        except ImportError:
+            return True
+    try:
+        return memory_recall_enabled(cfg)
+    except Exception:
+        return True
 
 
 def _warn(key: str, msg: str) -> None:

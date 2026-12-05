@@ -368,10 +368,28 @@ def persona_block(sku, cfg=None, path=None, mode="chat", stem="") -> str:
             lines.append(
                 f"- 当{item['trigger']}：{item['expression']}"
                 f"（{item['break_condition']}时收回）")
+    overlay = _skill_overlay(cfg)
+    if overlay:
+        lines.append(overlay)
     block = "\n".join(lines)
     if task and len(block) > MAX_TASK_BLOCK:
         block = block[:MAX_TASK_BLOCK].rstrip() + "…"
     return block
+
+
+def _skill_overlay(cfg) -> str:
+    """已选人设 skill 的短指令；未选 / 缺失时返回空串。"""
+    try:
+        from .skills import persona_overlay
+    except ImportError:
+        try:
+            from skills import persona_overlay
+        except ImportError:
+            return ""
+    try:
+        return persona_overlay(cfg)
+    except Exception:
+        return ""
 
 
 def guard_reply(text, sku, cfg=None, path=None, stem="") -> str:

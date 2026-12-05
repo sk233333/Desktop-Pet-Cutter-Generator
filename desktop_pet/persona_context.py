@@ -24,6 +24,21 @@ except ImportError:  # 平铺 sys.path
                                 relation_line, target_key, tone_block)
 
 
+def _skill_suppress_lore(cfg) -> bool:
+    """已选人设 skill 要求“削弱情节”时，整段 lore 不注入。"""
+    try:
+        from .skills import suppress_lore
+    except ImportError:
+        try:
+            from skills import suppress_lore
+        except ImportError:
+            return False
+    try:
+        return suppress_lore(cfg)
+    except Exception:
+        return False
+
+
 def relation_section(cfg, sku, stem="", target="owner", peers=(),
                      root=None) -> str:
     """``[relation]`` 纯值（可选 ``[tone]`` 行为档）；开关关时为空串。"""
@@ -44,6 +59,8 @@ def lore_section(cfg, sku, stem="", text="", target="owner", root=None,
                  relation_root=None) -> str:
     """``[lore]`` 命中段；未命中整段不存在。"""
     if not persona_v5_enabled(cfg):
+        return ""
+    if _skill_suppress_lore(cfg):
         return ""
     entries = load_lore(sku, stem, root)
     if not entries:
