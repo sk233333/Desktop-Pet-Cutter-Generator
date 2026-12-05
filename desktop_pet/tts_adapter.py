@@ -365,6 +365,17 @@ def _play_wav(path: str, should_stop) -> bool:
 _play_wav.proc = None
 
 
+def wav_duration(path: str) -> float:
+    """读取 wav 时长（秒），失败返回 0，供界面按进度显示文字。"""
+    try:
+        with wave.open(path, "rb") as fh:
+            rate = fh.getframerate() or 24000
+            frames = fh.getnframes()
+        return frames / float(rate) if frames > 0 else 0.0
+    except Exception:                  # noqa: BLE001 —— 读不到就退回估算
+        return 0.0
+
+
 def _timeout() -> float:
     try:
         return max(30.0, float(os.environ.get("DESKTOP_PET_QWEN_TIMEOUT", "180")))
@@ -428,6 +439,29 @@ def _prune_cache(directory: Path, keep: int = 400) -> None:
             pass
 
 
+# 同一段文本可能被「下一条预热」和真正播放同时请求：只让一个线程合成，
+# 其余等它完成后直接命中缓存，避免重复调用模型。
+_SYNTH_LOCK = threading.Lock()
+_SYNTH_EVENTS: dict[str, threading.Event] = {}
+
+
+def _claim_synthesis(key: str) -> tuple[bool, threading.Event]:
+    with _SYNTH_LOCK:
+        event = _SYNTH_EVENTS.get(key)
+        if event is not None:
+            return False, event
+        event = threading.Event()
+        _SYNTH_EVENTS[key] = event
+        return True, event
+
+
+def _finish_synthesis(key: str, event: threading.Event) -> None:
+    with _SYNTH_LOCK:
+        if _SYNTH_EVENTS.get(key) is event:
+            _SYNTH_EVENTS.pop(key, None)
+    event.set()
+
+
 def install_steps() -> list[str]:
     """返回本机安装 Qwen3-TTS 的命令清单（只展示，不自动联网）。"""
     venv = venv_python().parent.parent
@@ -488,25 +522,90 @@ class QwenTTSPlayer:
         return probe_qwen()
 
     def play(self, text: str, sku: str = "", *, token=None,
-             on_mark=None, on_done=None, on_error=None) -> bool:
-        """按句合成并播放；命中本地缓存就不再请求模型。
+             on_mark=None, on_chunk=None, on_done=None,
+             on_error=None) -> bool:
+        """整段合成、连续播放；命中本地缓存就不再请求模型。
 
-        成功返回 True，任何环境缺失 / 播放失败都返回 False。
+        ``on_chunk(index, chunk, total, duration)`` 在音频开始播放前回调
+        一次（``index=0``、``chunk`` 为全文、``total=1``、``duration`` 为
+        音频秒数），界面据此按播放时长逐字显示文字。成功返回 True，任何
+        环境缺失 / 播放失败都返回 False。
         """
         del sku, token                 # token 由门禁持有，播放器只回报事件
         self._stop = False
-        chunks = split_sentences(text)
-        if not chunks:
+        temp_files: list[str] = []
+        try:
+            path, plain, temp_files, _cached = self._ensure_audio(text)
+            if self._stop:         # 合成期间被打断：不再播放
+                return False
+            if callable(on_chunk):
+                on_chunk(0, plain, 1, wav_duration(path))
+            if callable(on_mark):
+                on_mark()
+            if not _play_wav(path, lambda: self._stop):
+                raise RuntimeError(
+                    "播放失败：没有可用音频设备或播放器"
+                    "（paplay / ffplay / aplay / afplay）")
+        except Exception as exc:       # noqa: BLE001 —— 播放失败只回错误
             if callable(on_error):
-                on_error(ValueError("待合成文本为空"))
+                on_error(exc)
             return False
+        finally:
+            for temp in temp_files:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
+        if callable(on_done):
+            on_done()
+        return True
+
+    def prewarm(self, text: str) -> bool:
+        """只合成到缓存、不出声；供下一条发言提前准备音频。
+
+        缓存不可写时预热没有意义（临时文件马上要删），返回 False，
+        播放时会照常现合成。
+        """
+        try:
+            _path, _plain, temp_files, cached = self._ensure_audio(text)
+        except Exception:              # noqa: BLE001 —— 预热失败留给播放时重试
+            return False
+        for temp in temp_files:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+        return cached
+
+    def warm(self) -> bool:
+        """提前拉起常驻子进程并加载所需模型（不出声、不生成音频）。
+
+        召唤桌宠时在后台调一次，第一条回话就不必再等模型加载。
+        """
+        try:
+            mode, *_rest = _card_voice(self.card)
+            resp = _WORKER.request({"cmd": "warm", "mode": mode},
+                                   timeout=_timeout())
+            return bool(resp.get("ok"))
+        except Exception:              # noqa: BLE001 —— 预热失败不影响正式播放
+            return False
+
+    def _ensure_audio(self, text: str) -> tuple[str, str, list[str], bool]:
+        """确保文本有可播放 wav，返回 (路径, 纯文本, 临时文件, 是否缓存)。
+
+        同一段文本被预热和播放同时请求时只合成一次：先到者持有合成权，
+        后到者等它完成后直接命中缓存。
+        """
+        plain = to_plain(text).strip()
+        if not plain:
+            raise ValueError("待合成文本为空")
         mode, speaker, ref, ref_text, language, rate, pitch, volume = \
             _card_voice(self.card)
-        base = {
+        payload = {
             "cmd": "speak", "mode": mode,
             "speaker": speaker, "language": language, "rate": rate,
             "pitch": pitch, "volume": volume,
-            "ref_audio": ref, "ref_text": ref_text,
+            "ref_audio": ref, "ref_text": ref_text, "text": plain,
         }
         cache = cache_dir()
         try:
@@ -514,63 +613,57 @@ class QwenTTSPlayer:
             use_cache = os.access(cache, os.W_OK)
         except OSError:
             use_cache = False
-        temp_files: list[str] = []
-        try:
-            for chunk in chunks:
-                if self._stop:
-                    return False
-                payload = dict(base, text=chunk)
-                key = _cache_key(payload)
-                path = ""
-                if use_cache:
-                    candidate = cache / f"{key}.wav"
-                    try:
-                        if candidate.is_file() and candidate.stat().st_size > 44:
-                            path = str(candidate)
-                    except OSError:
-                        path = ""
-                if not path:
-                    resp = _WORKER.request(payload, timeout=_timeout())
-                    if not resp.get("ok"):
-                        raise RuntimeError(
-                            resp.get("error") or "Qwen3-TTS 合成失败")
-                    fresh = str(resp.get("wav") or "")
-                    if not fresh or not Path(fresh).is_file():
-                        raise RuntimeError("Qwen3-TTS 没有返回音频文件")
-                    if use_cache:
-                        cached = cache / f"{key}.wav"
-                        try:
-                            shutil.copyfile(fresh, cached)
-                            os.chmod(cached, 0o600)
-                            path = str(cached)
-                        except OSError:
-                            path = fresh
-                    else:
-                        path = fresh
-                    temp_files.append(fresh)
-                if self._stop:         # 合成期间被打断：余下句子都不放
-                    return False
-                if callable(on_mark):
-                    on_mark()
-                if not _play_wav(path, lambda: self._stop):
-                    raise RuntimeError(
-                        "播放失败：没有可用音频设备或播放器"
-                        "（paplay / ffplay / aplay / afplay）")
-            if use_cache:
-                _prune_cache(cache)
-        except Exception as exc:       # noqa: BLE001 —— 播放失败只回错误
-            if callable(on_error):
-                on_error(exc)
-            return False
-        finally:
-            for path in temp_files:
+        key = _cache_key(payload)
+        for attempt in (0, 1):
+            cached = self._cached_wav(cache, key) if use_cache else ""
+            if cached:
+                return cached, plain, [], True
+            owner, event = _claim_synthesis(key)
+            if owner:
                 try:
-                    os.unlink(path)
-                except OSError:
-                    pass
-        if callable(on_done):
-            on_done()
-        return True
+                    path, temps = self._synthesize(
+                        payload, key, cache, use_cache)
+                    return path, plain, temps, use_cache
+                finally:
+                    _finish_synthesis(key, event)
+            event.wait(_timeout() + 30.0)
+            if attempt:
+                break
+        # 等过一次仍没有（对方失败）：自己直接再合成，不再登记
+        path, temps = self._synthesize(payload, key, cache, use_cache)
+        return path, plain, temps, use_cache
+
+    @staticmethod
+    def _cached_wav(cache: Path, key: str) -> str:
+        candidate = cache / f"{key}.wav"
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 44:
+                return str(candidate)
+        except OSError:
+            pass
+        return ""
+
+    @staticmethod
+    def _synthesize(payload: dict, key: str, cache: Path,
+                    use_cache: bool) -> tuple[str, list[str]]:
+        """调用子进程合成一段；缓存可写时顺手写回。"""
+        resp = _WORKER.request(payload, timeout=_timeout())
+        if not resp.get("ok"):
+            raise RuntimeError(resp.get("error") or "Qwen3-TTS 合成失败")
+        fresh = str(resp.get("wav") or "")
+        if not fresh or not Path(fresh).is_file():
+            raise RuntimeError("Qwen3-TTS 没有返回音频文件")
+        temps = [fresh]
+        if use_cache:
+            cached = cache / f"{key}.wav"
+            try:
+                shutil.copyfile(fresh, cached)
+                os.chmod(cached, 0o600)
+                _prune_cache(cache)
+                return str(cached), temps
+            except OSError:
+                pass
+        return fresh, temps
 
     def stop(self) -> None:
         self._stop = True

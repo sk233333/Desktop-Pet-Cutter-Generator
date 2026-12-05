@@ -9,6 +9,7 @@
 协议（每行一个 JSON）：
     请求 {"cmd": "ping"}
     请求 {"cmd": "info"}
+    请求 {"cmd": "warm", "mode": "custom"|"clone"}
     请求 {"cmd": "speak", "text": "...", "mode": "custom"|"clone",
           "speaker": "Vivian", "language": "Chinese", "rate": 1.0,
           "pitch": 0.0, "volume": 1.0,
@@ -187,6 +188,13 @@ def main() -> int:
                             "device": _device()}
                 elif cmd == "info":
                     resp = _info()
+                elif cmd == "warm":
+                    # 只加载模型、不出声：召唤桌宠时提前备好，第一条回话不等加载
+                    kind = ("base" if str(req.get("mode") or "custom")
+                            .strip().lower() == "clone" else "custom")
+                    _load(kind)
+                    resp = {"ok": True, "loaded": sorted(_MODELS),
+                            "device": _device()}
                 elif cmd == "speak":
                     resp = _speak(req)
                 elif cmd == "quit":

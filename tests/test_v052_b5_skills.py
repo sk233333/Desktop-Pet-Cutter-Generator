@@ -156,7 +156,22 @@ def test_agent_config_whitelist_keeps_skills(tmp_path):
         "skills": {"persona": "persona_form", "memory": "memory_default"}})
     cfg = cc.load_agent_config(path)
     assert cfg["skills"]["persona"] == "persona_form"
-    assert cc.load_agent_config(tmp_path / "missing.json")["skills"] == {}
+
+    # 缺省 / 没写 skills 时默认选中内置 skill
+    default = cc.load_agent_config(tmp_path / "missing.json")
+    assert default["skills"] == {"persona": "persona_form",
+                                 "memory": "memory_default"}
+    assert sk.selected_name(default, "persona") == "persona_form"
+    assert sk.selected_name(default, "memory") == "memory_default"
+    assert sk.selected_skill(default, "persona")["name"] == "persona_form"
+    assert sk.suppress_lore(default) is True
+
+    # 显式空串 = 用户主动关闭，不再回填默认
+    off = _write(tmp_path / "off.json",
+                 {"skills": {"persona": "", "memory": ""}})
+    assert cc.load_agent_config(off)["skills"] == {"persona": "",
+                                                   "memory": ""}
+    assert sk.selected_name(cc.load_agent_config(off), "persona") == ""
 
 
 # ---------- 安全与 UI ----------

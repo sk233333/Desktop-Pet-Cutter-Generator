@@ -22,7 +22,7 @@ try:
     from .chat_history_store import append_turn, pet_key
     from .chat_provider import SEARCH_TOOL, complete_once, stream_chat
     from .memory_store import append_memory
-    from .persona_card import guard_reply, persona_block
+    from .persona_card import guard_reply, owner_block, persona_block
     from .persona_context import context_blocks
     from .relation_store import (apply_affinity_delta, apply_familiarity,
                                  ensure_relations, hearts_of, load_relations,
@@ -37,10 +37,10 @@ except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
     from chat_history_store import append_turn, pet_key
     from chat_provider import SEARCH_TOOL, complete_once, stream_chat
     from memory_store import append_memory
-    from persona_card import guard_reply, persona_block
+    from persona_card import guard_reply, owner_block, persona_block
     from persona_context import context_blocks
-    from relation_store import (apply_familiarity, ensure_relations,
-                                hearts_of, load_relations,
+    from relation_store import (apply_affinity_delta, apply_familiarity,
+                                ensure_relations, hearts_of, load_relations,
                                 relation_enabled, save_relations)
     import memory_writer
     from usage_meter import record_usage
@@ -263,7 +263,7 @@ class ChatWorker(QThread):
         return str((result or {}).get("content") or "")
 
     def _after_turn(self, reply: dict):
-        """v0.5.0 写回与关系事件；任一开关关时零副作用。"""
+        """每轮写回记忆与对主人的好感度；任一写盘失败都不影响气泡。"""
         user = self._last_user()
         text = str(reply.get("text") or "")
         remember = str(reply.get("remember") or "").strip()
@@ -276,15 +276,16 @@ class ChatWorker(QThread):
                 pass
         affinity_delta = 0
         try:
-            if relation_enabled(self.cfg):
-                data = ensure_relations(self.sku, self.stem)
-                changed = apply_familiarity(data, "owner", 1)
-                # 每轮聊天给 1 点好感（事件驱动；上限与来源由 relation_store 管）
-                if apply_affinity_delta(data, "owner", 1):
-                    changed = True
-                    affinity_delta = 1
-                if changed:
-                    save_relations(data)
+            # 对主人的好感每轮都推进，不看「关系」开关：默认配置下关系是关的，
+            # 若也一并跳过，心数就永远停在初始值。
+            data = ensure_relations(self.sku, self.stem)
+            changed = apply_familiarity(data, "owner", 1)
+            # 每轮聊天给 1 点好感（事件驱动；上限与来源由 relation_store 管）
+            if apply_affinity_delta(data, "owner", 1):
+                changed = True
+                affinity_delta = 1
+            if changed:
+                save_relations(data)
         except Exception:              # noqa: BLE001 —— 关系失败不影响气泡
             pass
         try:
@@ -311,9 +312,14 @@ class ChatWorker(QThread):
                     memories.append(block)
             except Exception:          # noqa: BLE001 —— 召回失败按无记忆
                 pass
+        persona_text = persona_block(self.sku, self.cfg, stem=self.stem)
+        owner_text = owner_block(self.sku, stem=self.stem)
+        if owner_text:
+            persona_text = (f"{persona_text}\n\n{owner_text}"
+                            if persona_text else owner_text)
         sys_msg = build_system_prompt(
             self.persona, self.allowed, memories,
-            persona_block=persona_block(self.sku, self.cfg, stem=self.stem),
+            persona_block=persona_text,
             relation_block=rel_block, lore_block=lore_block)
         mode = web_search_mod.mode_for_pet(self.cfg, self.sku, self.stem)
         messages = self.messages

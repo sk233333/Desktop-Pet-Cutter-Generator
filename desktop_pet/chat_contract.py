@@ -59,6 +59,10 @@ _DEFAULT_CHAT = {
 _DEFAULT_MEMORY = {"enabled": True, "distill_every": 5}
 # 人设两层（性格形式层 + 故事层）默认开启；agent.json 显式写 false 可关
 _DEFAULT_PERSONA_V5 = {"enabled": True}
+# 人设 / 记忆 skill 默认选中；显式写空字符串 = 用户主动关闭该 skill。
+_DEFAULT_SKILLS = {"persona": "persona_form", "memory": "memory_default"}
+# 娱乐讨论缺省开启；界面不提供开关，字段仅为旧配置兼容保留。
+_DEFAULT_ENTERTAINMENT = {"enabled": True}
 
 # 单次回复 token 上限：常用档位 + 自定义。
 # 档位按主流模型常见的输出上限取；自定义允许填任意正整数，只防溢出。
@@ -361,10 +365,11 @@ def load_agent_config(path=None) -> dict:
     cfg = {"chat": dict(_DEFAULT_CHAT), "provider": "", "profiles": {},
            "skus": {}, "agent": {}, "voice": {}, "cloud": {},
            "multi_agent": {}, "weights": {}, "routing": {}, "mcp": {},
-           "persona": {}, "web_search": {}, "entertainment": {},
+           "persona": {}, "web_search": {},
+           "entertainment": dict(_DEFAULT_ENTERTAINMENT),
            "persona_v5": dict(_DEFAULT_PERSONA_V5),
            "memory_autowrite": dict(_DEFAULT_MEMORY),
-           "relation": {}, "skills": {}}
+           "relation": {}, "skills": dict(_DEFAULT_SKILLS)}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -397,6 +402,18 @@ def load_agent_config(path=None) -> dict:
         merged = dict(_DEFAULT_PERSONA_V5)
         merged.update(pv5)
         cfg["persona_v5"] = merged
+    ent = data.get("entertainment")
+    if isinstance(ent, dict):
+        merged = dict(_DEFAULT_ENTERTAINMENT)
+        merged.update(ent)
+        cfg["entertainment"] = merged
+    skills = data.get("skills")
+    if isinstance(skills, dict):
+        merged = dict(_DEFAULT_SKILLS)
+        for key in _DEFAULT_SKILLS:
+            if isinstance(skills.get(key), str):
+                merged[key] = skills[key]
+        cfg["skills"] = merged
     return cfg
 
 

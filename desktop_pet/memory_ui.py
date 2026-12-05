@@ -29,8 +29,11 @@ try:
                                 epoch_path, list_episode_files, load_episodes,
                                 load_pending, raw_records, rewrite_pending,
                                 save_episodes, scope_key)
-    from .relation_store import (familiarity_of, hearts_of, load_relations,
-                                 relation_path, source_of, target_key)
+    from .persona_card import load_persona
+    from .relation_store import (familiarity_of, hearts_of, impression_of,
+                                 load_relations, relation_path, source_of,
+                                 target_key)
+    from .user_data import pet_label
 except ImportError:
     from chat_history_store import clear_history
     from memory_store import (append_memory, clear_memory, delete_entries,
@@ -39,8 +42,11 @@ except ImportError:
                                epoch_path, list_episode_files, load_episodes,
                                load_pending, raw_records, rewrite_pending,
                                save_episodes, scope_key)
-    from relation_store import (familiarity_of, hearts_of, load_relations,
-                                relation_path, source_of, target_key)
+    from persona_card import load_persona
+    from relation_store import (familiarity_of, hearts_of, impression_of,
+                                load_relations, relation_path, source_of,
+                                target_key)
+    from user_data import pet_label
 
 # 每条记忆右侧的好感徽标：存增量，绘制由 _AffinityBadge 负责
 DELTA_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -52,7 +58,15 @@ def _stamp(at: str) -> str:
 
 def _display(key: str) -> str:
     """落盘键 ``<sku>--<stem>`` 在界面上显示成「sku / stem」。"""
-    return str(key or "").replace("--", " / ")
+    text = str(key or "").replace("::", " / ").replace("--", " / ")
+    if len(text) > 32:
+        text = text[:31] + "…"
+    return text
+
+
+def _asset_label(sku, stem) -> str:
+    """按素材 manifest 的 ``label`` 解析显示名；不依赖窗口传入的 labels。"""
+    return pet_label(sku, stem)
 
 
 class _AffinityBadge(QStyledItemDelegate):
@@ -391,6 +405,34 @@ class MemoryWindow(QWidget):
             return sku, stem
         return text, ""
 
+    def _target_label(self, target) -> str:
+        """把关系表内部键换成看得懂的名字：owner → 主人，sku::stem → 桌宠名。"""
+        text = str(target or "").strip()
+        if not text:
+            return "?"
+        if text == "owner":
+            return "主人"
+        if "::" in text:
+            sku, stem = text.split("::", 1)
+        else:                          # 群聊 episode 只记了 SKU
+            sku, stem = text, ""
+        name = ""
+        try:
+            card = load_persona(sku, stem=stem) or {}
+            name = str(card.get("name") or "").strip()
+        except Exception:              # noqa: BLE001 —— 人设缺失就用标签兜底
+            name = ""
+        if not name:
+            name = _asset_label(sku, stem)
+        if not name:
+            name = self._labels.get(f"{sku}--{stem}" if stem else sku) or ""
+        if not name:
+            for key, value in self._labels.items():
+                if key.split("--", 1)[0] == sku:
+                    name = value
+                    break
+        return name or _display(text)
+
     # ---------------------------------------------------------------- 关系
     def _reload_relations(self):
         key = self._current_key()
@@ -416,9 +458,11 @@ class MemoryWindow(QWidget):
                 other = load_relations(tsku, tstem)
                 mutual = (f" · 对方对我 "
                           f"{hearts_of(other, target_key(sku, stem))} 心")
+            impression = impression_of(data, target)
+            extra = f" · 印象：{impression}" if impression else ""
             item = QListWidgetItem(
-                f"对 {target}：{value} 心 · 熟悉度 {fam} · "
-                f"source: {source}{mutual}")
+                f"对 {self._target_label(target)}：{value} 心 · "
+                f"熟悉度 {fam} · source: {source}{mutual}{extra}")
             if source == "user_explicit":
                 item.setForeground(QColor("#2f7d4f"))
             self.list_rel.addItem(item)
@@ -443,8 +487,7 @@ class MemoryWindow(QWidget):
             self._reload_relations()
 
     # ---------------------------------------------------------------- 列表
-    @staticmethod
-    def _badge(row: dict) -> str:
+    def _badge(self, row: dict) -> str:
         kind = row.get("kind")
         if kind == "legacy":
             return "[长期]"
@@ -454,7 +497,7 @@ class MemoryWindow(QWidget):
             return "[对话]"
         if kind == "meeting":
             return "[群聊]"
-        return f"[对 {row.get('other') or '?'}]"
+        return f"[对 {self._target_label(row.get('other'))}]"
 
     def _apply_filter(self):
         sku = self._current_key()

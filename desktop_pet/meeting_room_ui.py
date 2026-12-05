@@ -45,8 +45,12 @@ def _short_stem(stem: str) -> str:
 
 
 def _asset_pets() -> list[dict]:
-    """扫描 assets：每只桌宠的 sku / stem / PNG / manifest label。"""
-    root = Path(__file__).resolve().parent / "assets"
+    """扫描桌宠空间：每只桌宠的 sku / stem / PNG / manifest label。"""
+    try:
+        from .user_data import assets_root
+    except ImportError:
+        from user_data import assets_root
+    root = Path(assets_root())
     out: list[dict] = []
     if not root.is_dir():
         return out

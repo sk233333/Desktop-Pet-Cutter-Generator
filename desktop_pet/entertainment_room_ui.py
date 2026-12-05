@@ -2,9 +2,10 @@
 # -*- coding: utf-8 -*-
 """娱乐讨论（语音）：左侧桌宠场景，右侧聊天框；5 个内置场景。
 
-场景：单人 / 双人 / 三人 / 六人 / 十二人。候选池最多 12 只；席位不足时用
-「嘉宾」补位（无音档，开语音会回退文本）。功能整体默认关（``agent.json``
-的 ``entertainment.enabled``）；检测不到 Qwen3-TTS / 播放依赖时不下载权重、不联网。
+场景：单人 / 双人 / 三人 / 六人 / 十二人。候选池与「办公桌开会」共用
+桌宠空间名单（最多 12 只）；席位不足时用「嘉宾」补位（无音档，开语音会
+回退文本）。功能默认开启、没有开关；检测不到 Qwen3-TTS / 播放依赖时
+不下载权重、不联网。
 """
 
 from __future__ import annotations
@@ -12,9 +13,13 @@ from __future__ import annotations
 import html
 import json
 import math
+import queue
+import threading
+import time
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import (QPointF, QRectF, Qt, QThread, QTimer, QUrl,
+                          pyqtSignal)
 from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap)
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
@@ -40,8 +45,9 @@ try:
     from .relation_store import (apply_affinity_delta, apply_familiarity,
                                  claim_signal, conflict_signal,
                                  ensure_relations, hearts_of, load_relations,
-                                 note_calm, relation_enabled, save_relations,
-                                 set_hearts, target_key, unlock_lore)
+                                 note_calm, peer_line, relation_enabled,
+                                 save_relations, set_hearts, set_impression,
+                                 target_key, unlock_lore)
     from .persona_lore import load_lore
     from .playback_gate import (PlaybackGate, clear_active, set_active)
     from .usage_meter import record_usage
@@ -63,8 +69,9 @@ except ImportError:  # 平铺 sys.path
     from relation_store import (apply_affinity_delta, apply_familiarity,
                                 claim_signal, conflict_signal,
                                 ensure_relations, hearts_of, load_relations,
-                                note_calm, relation_enabled, save_relations,
-                                set_hearts, target_key, unlock_lore)
+                                note_calm, peer_line, relation_enabled,
+                                save_relations, set_hearts, set_impression,
+                                target_key, unlock_lore)
     from persona_lore import load_lore
     from playback_gate import PlaybackGate, clear_active, set_active
     from usage_meter import record_usage
@@ -87,32 +94,43 @@ def _seat_name(cfg: dict, sku: str) -> str:
     return str(entry.get("name") or sku).strip() or sku
 
 
+def _assets_root() -> Path:
+    """桌宠空间根目录：与桌宠空间、「办公桌开会」同一份数据。"""
+    try:
+        from .user_data import assets_root
+    except ImportError:
+        from user_data import assets_root
+    return Path(assets_root())
+
+
 def _manifest_pets(cfg: dict, cards: dict) -> list[dict]:
-    """按素材清单列出桌宠空间里的每一只（同一 SKU 下可以有多个形象）。"""
-    root = Path(__file__).resolve().parent / "assets"
+    """候选池直接复用「办公桌开会」的桌宠空间名单。"""
+    try:
+        from .meeting_room_ui import load_pets
+    except ImportError:
+        from meeting_room_ui import load_pets
     out: list[dict] = []
-    if not root.is_dir():
-        return out
-    for mp in sorted(root.glob("*/manifest.json")):
-        sku = mp.parent.name
-        try:
-            data = json.loads(mp.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for it in data.get("items") or []:
-            stem = str(it.get("stem") or "")
-            png = mp.parent / f"{stem}.png"
-            if not stem or not png.exists():
-                continue
-            label = str(it.get("label") or it.get("name") or "").strip()
-            out.append({
-                "sku": sku,
-                "stem": stem,
-                "key": f"{sku}::{stem}",
-                "name": label or _seat_name(cfg, sku),
-                "png": str(png),
-                "card": cards.get(f"{sku}::{stem}") or cards.get(sku),
-            })
+    for pet in load_pets():
+        sku = str(pet.get("sku") or "")
+        stem = str(pet.get("stem") or "")
+        # 音档按安全化后的 stem 命名（32 位哈希会截掉 _pet 后缀），
+        # 这里用同一规则归一化后再查，避免有专属音档却回落到 SKU 级。
+        card = (cards.get(f"{sku}::{voice_card.safe_stem(stem)}")
+                or cards.get(sku))
+        out.append({
+            "sku": sku,
+            "stem": stem,
+            "key": f"{sku}::{stem}",
+            "name": str(pet.get("name") or stem),
+            "png": str(pet.get("png") or ""),
+            "card": card,
+            # 接口 / 密钥状态直接沿用「办公桌开会」的扫描结果，只做展示；
+            # 真正的配置在桌宠空间里改，娱乐讨论不再提供二次选择。
+            "chat": dict(pet.get("chat") or {}),
+            "api_name": str(pet.get("api_name") or ""),
+            "eligible": bool(pet.get("eligible")),
+            "reason": str(pet.get("reason") or ""),
+        })
     return out
 
 
@@ -144,8 +162,8 @@ def build_pool(cfg: dict, selected=None) -> list[dict]:
 
 
 def _pet_png(sku: str) -> str:
-    """从 assets/<sku>/manifest.json 找第一张 PNG；找不到返回空串。"""
-    base = Path(__file__).resolve().parent / "assets" / str(sku or "")
+    """从桌宠空间 ``assets/<sku>/manifest.json`` 找第一张 PNG；找不到返回空串。"""
+    base = _assets_root() / str(sku or "")
     try:
         data = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -167,10 +185,12 @@ class EntertainmentScene(QWidget):
         super().__init__(parent)
         self.setMinimumSize(380, 430)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("点击头像调整这只桌宠的音色 / 模型接口")
+        self.setToolTip(
+            "点击头像：静音 / 调音量 / 试听；接口与音色在桌宠空间配置")
         self._seats: list[dict] = []
         self._pixmaps: list[QPixmap] = []
         self._active = -1
+        self._active_label = "发言中…"
 
     def set_seats(self, seats: list[dict]):
         self._seats = list(seats or [])[:MAX_SCENE_SEATS]
@@ -182,8 +202,10 @@ class EntertainmentScene(QWidget):
         self._active = -1
         self.update()
 
-    def set_active(self, index: int):
+    def set_active(self, index: int, label: str = "发言中…"):
+        """高亮某席；label 区分「准备中」和真正开始「发言中」。"""
         self._active = int(index)
+        self._active_label = str(label or "发言中…")
         self.update()
 
     def _positions(self, w: int, h: int) -> list[QPointF]:
@@ -322,7 +344,7 @@ class EntertainmentScene(QWidget):
             f3 = QFont()
             f3.setPointSize(8)
             p.setFont(f3)
-            p.drawText(bubble, Qt.AlignmentFlag.AlignCenter, "发言中…")
+            p.drawText(bubble, Qt.AlignmentFlag.AlignCenter, self._active_label)
 
 
 class SeatPickerDialog(QDialog):
@@ -344,6 +366,12 @@ class SeatPickerDialog(QDialog):
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#7b8798;")
         lay.addWidget(tip)
+        hint = QLabel(
+            "接口与音色直接沿用桌宠空间里的配置，选中即生效；"
+            "要改请到桌宠空间统一修改。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#9b7a4a;")
+        lay.addWidget(hint)
         self.list_pool = QListWidget()
         if not pool:
             empty = QLabel(
@@ -353,9 +381,15 @@ class SeatPickerDialog(QDialog):
             empty.setStyleSheet("color:#b0604a;")
             lay.addWidget(empty)
         for i, item in enumerate(pool):
-            text = f"{item['name']}  ·  {item['sku']}"
-            text += (f"  ·  {item['card'].get('speaker_id')}"
-                     if item.get("card") else "  ·  无音档")
+            api = str(item.get("api_name") or "")
+            if not item.get("chat"):
+                api = "跟随全局"
+            elif item.get("reason") == "缺少密钥":
+                api = f"{api}（缺密钥）"
+            voice_text = (str(item["card"].get("speaker_id") or "自定义音色")
+                          if item.get("card") else "无音档")
+            text = (f"{item['name']}  ·  {item['sku']}"
+                    f"  ·  接口：{api}  ·  音色：{voice_text}")
             row = QListWidgetItem(text)
             row.setData(Qt.ItemDataRole.UserRole, item)
             row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -404,16 +438,17 @@ class SeatPickerDialog(QDialog):
 
 
 class EntertainmentWorker(QThread):
-    """复用 runtime.discuss；runner 内按门禁串行，完成播放才返回下一席。"""
+    """复用 runtime.discuss；语音按席串行播，生成最多提前半轮。"""
 
     step = pyqtSignal(int, str)
+    speech = pyqtSignal(dict)      # 每句语音开始播放：界面按进度显示文字
     reply = pyqtSignal(dict)
     done = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
     def __init__(self, agents, question, rounds, *, voice=False,
                  gate: PlaybackGate | None = None, players=None,
-                 avg_audio_seconds: float = 6.0, backchannel: bool = True,
+                 avg_audio_seconds: float = 6.0,
                  max_tokens: int | None = None, until_done: bool = False,
                  until_rounds: int | None = None, start_round: int = 1,
                  carry=None, web_search: bool = False, parent=None):
@@ -428,13 +463,28 @@ class EntertainmentWorker(QThread):
         self.gate = gate
         self.players = dict(players or {})
         self.avg_audio_seconds = avg_audio_seconds
-        self.backchannel = bool(backchannel)
+        # 允许提前生成的条数：最多半轮（不含正在播的那条）。
+        # 名额在生成前占用、播完释放，所以「已生成 + 正在生成」的提前量
+        # 严格不超过半轮；中途停止不会把整场都跑完、白烧 token。
+        self.play_window = max(1, len(self.agents) // 2)
+        self._pending = 0
+        self._pending_cv = threading.Condition()
+        self._play_q: queue.Queue = queue.Queue(maxsize=self.play_window)
+        self._play_thread: threading.Thread | None = None
+        # 蒸馏会额外调用一次模型；放到后台串行做，不能卡住生成/播放。
+        self._distill_q: queue.Queue = queue.Queue()
+        self._distill_thread: threading.Thread | None = None
+        # 同一条文本只预热一次，避免多次入队时反复起线程。
+        self._prewarm_lock = threading.Lock()
+        self._prewarm_inflight: set[tuple[int, str]] = set()
         self.max_tokens = clamp_max_tokens(max_tokens) if max_tokens else None
         self.until_done = bool(until_done)
         self.web_search = bool(web_search)
         self._search_block = ""
         self._stop = False
         self._cancel = CancelToken()
+        # 散会写印象用：不依赖记忆开关，本场每条实际发言都留一份。
+        self._turns: list[dict] = []
         self._index = 0
         self._last_agent: dict | None = None
         self._session_id = f"ent-{id(self)}-{self.start_round}"
@@ -445,6 +495,145 @@ class EntertainmentWorker(QThread):
         if not isinstance(agent, dict):
             return "", ""
         return (str(agent.get("sku") or ""), str(agent.get("stem") or ""))
+
+    def _name_map(self) -> dict[str, str]:
+        """内部 id → 显示名：蒸馏 prompt 与散会摘要都用这个名字。"""
+        out: dict[str, str] = {}
+        for agent in self.agents:
+            sku, stem = self._agent_id(agent)
+            if not sku:
+                continue
+            name = str(agent.get("name") or sku)
+            out[sku] = name
+            out[f"{sku}::{stem}"] = name
+            out[f"{sku}--{stem}"] = name
+        return out
+
+    def _remember_meeting(self) -> None:
+        """散会兜底：不调模型，也给每只参会桌宠留一条会议摘要。"""
+        try:
+            self._write_impressions()
+        except Exception:          # noqa: BLE001 —— 印象失败不影响散会
+            pass
+        try:
+            agents = [a for a in self.agents
+                      if memory_writer.auto_write_enabled(a.get("cfg") or {})]
+            if not agents:
+                return
+            memory_writer.write_meeting_digest(
+                self._session_id, agents, topic=self._topic,
+                names=self._name_map())
+        except Exception:          # noqa: BLE001 —— 记忆失败不影响散会
+            pass
+
+    def _peer_context(self, agent: dict, previous: dict | None) -> str:
+        """把「上一位说话者」的心数、口吻与印象注入到本轮提问。
+
+        这样桌宠下次遇到对方时，会按上次留下的印象决定怎么开口；
+        首位发言者没有「上一位」，就把同场其他人的档案一起带上。
+        """
+        cfg = agent.get("cfg") or {}
+        if not relation_enabled(cfg):
+            return ""
+        sku, stem = self._agent_id(agent)
+        if not sku:
+            return ""
+        if previous is not None and self._agent_id(previous)[0]:
+            peers = [previous]
+        else:
+            peers = [a for a in self.agents
+                     if self._agent_id(a)[0]
+                     and self._agent_id(a) != (sku, stem)]
+        if not peers:
+            return ""
+        data = ensure_relations(
+            sku, stem, [self._agent_id(p) for p in peers])
+        hearts = data.get("hearts") or {}
+        lines = []
+        for peer in peers:
+            tkey = target_key(*self._agent_id(peer))
+            if not tkey or tkey not in hearts:
+                continue
+            name = str(peer.get("name") or tkey)
+            block = peer_line(data, tkey, name=name)
+            if block:
+                lines.append(block)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _first_clause(text: str, limit: int = 26) -> str:
+        value = str(text or "").strip()
+        for mark in "。！？!?；;\n":
+            if mark in value:
+                value = value.split(mark, 1)[0]
+        return value.strip()[:limit]
+
+    def _impression_text(self, agent: dict, peer: dict,
+                         slots: list[dict]) -> str:
+        """按本场实际槽位写一句印象；只陈述发生过的话，不编情绪。"""
+        sku, _ = self._agent_id(agent)
+        psku, _ = self._agent_id(peer)
+        if not sku or not psku:
+            return ""
+        their = [s for s in slots
+                 if s.get("speaker") == psku and s.get("say")]
+        mine = [s for s in slots
+                 if s.get("speaker") == sku and s.get("target") == psku]
+        if not their and not mine:
+            return ""
+        their_acts = [s.get("act") for s in their]
+        their_clash = any(a in ("conflict", "jeer") for a in their_acts)
+        their_warm = any(a == "support" for a in their_acts)
+        if their_clash and not their_warm:
+            desc = "对方顶过嘴"
+        elif their_warm and not their_clash:
+            desc = "对方接得上话"
+        elif their_clash and their_warm:
+            desc = "对方有来有回"
+        else:
+            desc = "一起聊过" if mine else "一起在场"
+        topic = next((str(s.get("topic") or "") for s in slots
+                      if s.get("topic")), "") or self._topic
+        head = f"聊「{topic}」时" if topic else "刚才"
+        who = str(peer.get("name") or "对方")
+        quote = self._first_clause(their[-1].get("say")) if their else ""
+        tail = f"{who}说「{quote}」" if quote else f"{who}没怎么开口"
+        return f"{head}{desc}；{tail}。"
+
+    def _write_impressions(self) -> None:
+        """散会写印象：每只桌宠对每位同场者留一句，下次相遇注入。"""
+        if not self.agents:
+            return
+        slots = memory_writer.load_slots(self._session_id) or self._turns
+        if not slots:
+            return
+        cache: dict[tuple[str, str], dict] = {}
+        dirty: set[tuple[str, str]] = set()
+        for agent in self.agents:
+            cfg = agent.get("cfg") or {}
+            if not relation_enabled(cfg):
+                continue
+            sku, stem = self._agent_id(agent)
+            if not sku:
+                continue
+            scope = (sku, stem)
+            data = cache.get(scope)
+            if data is None:
+                data = ensure_relations(
+                    sku, stem, [self._agent_id(a) for a in self.agents])
+                cache[scope] = data
+            for peer in self.agents:
+                if peer is agent:
+                    continue
+                psku, pstem = self._agent_id(peer)
+                tkey = target_key(psku, pstem)
+                if not tkey or tkey not in (data.get("hearts") or {}):
+                    continue
+                text = self._impression_text(agent, peer, slots)
+                if text and set_impression(data, tkey, text):
+                    dirty.add(scope)
+        for scope in dirty:
+            save_relations(cache[scope])
 
     def _relation_turn(self, agent: dict, previous: dict | None,
                        text: str) -> None:
@@ -524,13 +713,31 @@ class EntertainmentWorker(QThread):
         every = memory_writer.distill_every(cfg)
         if total % every:
             return
-        try:
-            memory_writer.distill_meeting(
-                self._session_id,
-                [self._agent_id(a) for a in self.agents],
-                lambda prompt: self._distill(agent, prompt), need=every)
-        except Exception:              # noqa: BLE001 —— 蒸馏失败不影响散会
-            pass
+        self._queue_distill(agent, every)
+
+    def _queue_distill(self, agent: dict, need: int) -> None:
+        """把蒸馏排到后台单线程：它会多调一次模型，不能挡住发言。"""
+        if self._distill_thread is None:
+            self._distill_thread = threading.Thread(
+                target=self._distill_loop, name="entertainment-distill",
+                daemon=True)
+            self._distill_thread.start()
+        self._distill_q.put((agent, need))
+
+    def _distill_loop(self) -> None:
+        while True:
+            task = self._distill_q.get()
+            if task is None:
+                return
+            agent, need = task
+            try:
+                memory_writer.distill_meeting(
+                    self._session_id,
+                    [self._agent_id(a) for a in self.agents],
+                    lambda prompt: self._distill(agent, prompt), need=need,
+                    names=self._name_map())
+            except Exception:          # noqa: BLE001 —— 蒸馏失败不影响散会
+                pass
 
     def _ensure_pool(self) -> None:
         """新桌宠入池：对 owner 与本次所有席位双侧各置 2。"""
@@ -562,9 +769,16 @@ class EntertainmentWorker(QThread):
         self._cancel.cancel()
         if self.gate is not None:
             self.gate.cancel()
+        with self._pending_cv:
+            self._pending_cv.notify_all()
 
-    def _play_serial(self, agent: dict, text: str) -> str:
-        """播放一段并等完成/超时；返回门禁结果，用于标记未完成。"""
+    def _play_serial(self, agent: dict, text: str,
+                     round_no: int | None = None,
+                     extra: dict | None = None) -> str:
+        """播放一段并等完成/超时；返回门禁结果，用于标记未完成。
+
+        ``extra`` 会并进 ``speech`` 事件（主持收尾用来带 stopped / errors）。
+        """
         if agent.get("muted"):
             return "muted"
         if not (self.voice and self.gate is not None) or self._stop:
@@ -575,11 +789,26 @@ class EntertainmentWorker(QThread):
             return "no_player"
         duration = max(1.0, 0.06 * len(text) + 0.6)
         token = self.gate.begin(sku, duration=duration)
+
+        def on_chunk(index: int, chunk: str, total: int,
+                     duration: float = 0.0) -> None:
+            # 当前这条已经合成完、马上出声：让下一条在播放期间先合成好，
+            # 说完就能直接接上，不再等 TTS。
+            self._prewarm_next()
+            event = {
+                "round": round_no, "agent": agent["name"],
+                "index": index, "total": total, "text": chunk,
+                "duration": duration}
+            if extra:
+                event.update(extra)
+            self.speech.emit(event)
+
         ok = False
         try:
             ok = bool(player.play(
                 text, sku, token=token,
                 on_mark=lambda: self.gate.on_mark(),
+                on_chunk=on_chunk,
                 on_done=lambda: self.gate.complete(token),
                 on_error=lambda _exc: None))
         except Exception:              # noqa: BLE001 —— 播放失败回退文本
@@ -589,36 +818,123 @@ class EntertainmentWorker(QThread):
             return "playback_failed"
         return self.gate.wait()
 
-    def _play_backchannel(self, current: dict) -> None:
-        """听者应声：短音、不占思考轮次；只在语音串行且开关打开时做。"""
-        if not (self.backchannel and self.voice and self.gate is not None):
+    def _acquire_slot(self) -> bool:
+        """生成前占一个名额：播放中的那条 + 最多半轮的提前量。"""
+        with self._pending_cv:
+            while self._pending >= self.play_window + 1:
+                if self._stop:
+                    return False
+                self._pending_cv.wait(0.2)
+            if self._stop:
+                return False
+            self._pending += 1
+            return True
+
+    def _release_pending(self) -> None:
+        """一条播完（或生成失败）后释放名额，唤醒等在窗口外的生成。"""
+        with self._pending_cv:
+            self._pending = max(0, self._pending - 1)
+            self._pending_cv.notify_all()
+
+    def _enqueue_playback(self, agent: dict, text: str,
+                          round_no: int | None) -> bool:
+        """入队一条已生成的发言；名额已在生成前占好，这里只排队。"""
+        while True:
+            if self._stop:
+                return False
+            try:
+                self._play_q.put((agent, text, round_no), timeout=0.2)
+                break
+            except queue.Full:
+                continue
+        # 新条目入队时队首就是下一条要播的：立刻预热，不必等它开始播。
+        self._prewarm_next()
+        return True
+
+    def _prewarm_next(self) -> None:
+        """把队首下一条的音频先合成好，播放期间完成，消掉条间空档。"""
+        if self._stop:
             return
-        if len(self.agents) < 2 or self._stop:
+        try:
+            with self._play_q.mutex:
+                if not self._play_q.queue:
+                    return
+                agent, text, _round = self._play_q.queue[0]
+        except (AttributeError, TypeError, ValueError):
             return
-        listener = self.agents[self._index % len(self.agents)]
-        if (str(listener.get("key") or listener.get("sku"))
-                == str(current.get("key") or current.get("sku"))):
-            listener = self.agents[(self._index + 1) % len(self.agents)]
-        if listener.get("muted"):
+        if agent.get("muted"):
             return
         player = self.players.get(
-            str(listener.get("key") or listener.get("sku") or ""))
-        if player is None:
+            str(agent.get("key") or agent.get("sku") or ""))
+        prewarm = getattr(player, "prewarm", None)
+        if not callable(prewarm):
             return
-        sku = str(listener.get("sku") or "")
-        token = self.gate.begin(sku, duration=0.6)
-        try:
-            ok = bool(player.play(
-                "嗯。", sku, token=token,
-                on_mark=lambda: self.gate.on_mark(),
-                on_done=lambda: self.gate.complete(token),
-                on_error=lambda _exc: None))
-        except Exception:              # noqa: BLE001 —— 应声失败直接跳过
-            ok = False
-        if not ok:
-            self.gate.cancel()
+        key = (id(player), text)
+        with self._prewarm_lock:
+            if key in self._prewarm_inflight:
+                return
+            self._prewarm_inflight.add(key)
+
+        def work() -> None:
+            try:
+                prewarm(text)
+            finally:
+                with self._prewarm_lock:
+                    self._prewarm_inflight.discard(key)
+
+        threading.Thread(target=work, name="entertainment-prewarm",
+                         daemon=True).start()
+
+    def _prewarm_summary(self, text: str) -> None:
+        """主持收尾的语音先在后台合成，其余发言播完就能直接接上。"""
+        if not text or not self.agents:
             return
-        self.gate.wait()
+        host = self.agents[0]
+        player = self.players.get(
+            str(host.get("key") or host.get("sku") or ""))
+        prewarm = getattr(player, "prewarm", None)
+        if not callable(prewarm):
+            return
+        threading.Thread(target=prewarm, args=(text,),
+                         name="entertainment-prewarm", daemon=True).start()
+
+    def _play_loop(self) -> None:
+        """单线程按顺序出声；一条播完再回执，文字随语音进度出现。"""
+        while True:
+            task = self._play_q.get()
+            if task is None:
+                return
+            try:
+                agent, text, round_no = task
+                if self._stop:
+                    continue
+                playback = self._play_serial(agent, text, round_no)
+                if self._stop:
+                    playback = playback or "cancelled"
+                self.reply.emit({
+                    "round": round_no, "agent": agent["name"],
+                    "text": text, "error": False, "playback": playback})
+            finally:
+                self._release_pending()
+
+    def _start_playback(self) -> None:
+        self._play_thread = threading.Thread(
+            target=self._play_loop, name="entertainment-playback",
+            daemon=True)
+        self._play_thread.start()
+
+    def _drain_playback(self) -> None:
+        """等队列里的发言播完；返回后不会再有新的 reply 事件。"""
+        thread, self._play_thread = self._play_thread, None
+        if thread is None:
+            return
+        while thread.is_alive():
+            try:
+                self._play_q.put(None, timeout=0.2)
+                break
+            except queue.Full:
+                continue
+        thread.join()
 
     def _host_summary(self, result: dict) -> str:
         """主持收尾：只依据最后一轮，用一两句接话；停止后不再调用。
@@ -660,6 +976,7 @@ class EntertainmentWorker(QThread):
         return summary
 
     def run(self):
+        self._start_playback()
         try:
             self._ensure_pool()
             if self.web_search and self.agents:
@@ -676,54 +993,73 @@ class EntertainmentWorker(QThread):
             def runner(prompt):
                 if self._stop:
                     raise RuntimeError("已取消")
-                if self._search_block:
-                    prompt = f"{self._search_block}\n\n{prompt}"
-                agent = self.agents[self._index % len(self.agents)]
-                self._index += 1
-                seat_no = self._index
-                self.step.emit(seat_no, agent["name"])
-                cfg = self._agent_cfg(agent)
-                sku = str(agent.get("sku") or "")
-                stem = str(agent.get("stem") or "")
-                previous = self._last_agent
-                self._last_agent = agent
-                rel_block, lore_block = context_blocks(
-                    cfg, sku, stem, prompt)
-                if previous is not None:
-                    exposure = mutual_exposure_block(
-                        cfg, self._agent_id(agent),
-                        self._agent_id(previous))
-                    if exposure:
-                        prompt = f"{exposure}\n\n{prompt}"
-                sys_msg = policy.system_prompt(
-                    sku, cfg, stem=stem, relation_block=rel_block,
-                    lore_block=lore_block)
-                text = "".join(
-                    token for token in stream_chat(
-                        cfg, sys_msg,
-                        [{"role": "user", "content": prompt}],
-                        sku=sku, stem=stem,
-                        task=agent.get("task") or "chat",
-                        cancel=self._cancel) if token)
-                text = policy.sanitize_reply(
-                    guard_reply(text, sku, cfg, stem=stem))
-                if self._stop:
+                if not self._acquire_slot():
                     raise RuntimeError("已取消")
-                if not text:
-                    raise RuntimeError("发言为空")
-                self._relation_turn(agent, previous, text)
-                self._memory_turn(agent, previous, prompt, text)
-                record_usage(cfg, "entertainment", prompt, text)
-                playback = self._play_serial(agent, text)
-                if self._stop:
-                    playback = playback or "cancelled"
-                self.reply.emit({
-                    "round": self.start_round - 1
-                    + (seat_no - 1) // len(self.agents) + 1,
-                    "agent": agent["name"], "text": text,
-                    "error": False, "playback": playback})
-                self._play_backchannel(agent)
-                return {"text": text}
+                try:
+                    if self._search_block:
+                        prompt = f"{self._search_block}\n\n{prompt}"
+                    agent = self.agents[self._index % len(self.agents)]
+                    self._index += 1
+                    seat_no = self._index
+                    self.step.emit(seat_no, agent["name"])
+                    cfg = self._agent_cfg(agent)
+                    sku = str(agent.get("sku") or "")
+                    stem = str(agent.get("stem") or "")
+                    previous = self._last_agent
+                    self._last_agent = agent
+                    rel_block, lore_block = context_blocks(
+                        cfg, sku, stem, prompt)
+                    if previous is not None:
+                        exposure = mutual_exposure_block(
+                            cfg, self._agent_id(agent),
+                            self._agent_id(previous))
+                        if exposure:
+                            prompt = f"{exposure}\n\n{prompt}"
+                    peer = self._peer_context(agent, previous)
+                    if peer:
+                        prompt = f"{peer}\n\n{prompt}"
+                    sys_msg = policy.system_prompt(
+                        sku, cfg, stem=stem, relation_block=rel_block,
+                        lore_block=lore_block)
+                    round_no = (self.start_round - 1
+                                + (seat_no - 1) // len(self.agents) + 1)
+                    try:
+                        text = "".join(
+                            token for token in stream_chat(
+                                cfg, sys_msg,
+                                [{"role": "user", "content": prompt}],
+                                sku=sku, stem=stem,
+                                task=agent.get("task") or "chat",
+                                cancel=self._cancel) if token)
+                        text = policy.sanitize_reply(
+                            guard_reply(text, sku, cfg, stem=stem))
+                        if self._stop:
+                            raise RuntimeError("已取消")
+                        if not text:
+                            raise RuntimeError("发言为空")
+                        self._relation_turn(agent, previous, text)
+                        self._memory_turn(agent, previous, prompt, text)
+                        self._turns.append({
+                            "speaker": sku,
+                            "target": self._agent_id(previous)[0]
+                            if previous else "",
+                            "act": self._act_of(text),
+                            "topic": self._topic,
+                            "say": text,
+                        })
+                        record_usage(cfg, "entertainment", prompt, text)
+                    except Exception as exc:   # noqa: BLE001 —— 失败也要让用户看见
+                        self.reply.emit({
+                            "round": round_no, "agent": agent["name"],
+                            "text": "", "error": True,
+                            "error_msg": "已取消" if self._stop else str(exc)})
+                        raise
+                    if not self._enqueue_playback(agent, text, round_no):
+                        raise RuntimeError("已取消")
+                    return {"text": text}
+                except Exception:
+                    self._release_pending()
+                    raise
 
             result = discuss(
                 self.question, self.agents, runner, rounds=self.rounds,
@@ -736,11 +1072,27 @@ class EntertainmentWorker(QThread):
             result = result if isinstance(result, dict) else {}
             if self._stop:
                 result.update(stopped=True, reason="stopped")
+            # 散会兜底记忆：短会不足蒸馏阈值也不会「一点都记不住」。
+            self._remember_meeting()
             summary = self._host_summary(result)
             if summary:
                 result["host_summary"] = summary
+                # 收尾语音和剩余发言并行合成，散会时不用再等 TTS。
+                self._prewarm_summary(summary)
+            self._drain_playback()
+            if summary and not self._stop and self.agents:
+                status = self._play_serial(
+                    self.agents[0], summary, 0,
+                    extra={"stopped": bool(result.get("stopped")),
+                           "errors": int(result.get("errors") or 0)})
+                if status:
+                    result["host_summary_playback"] = status
+                if status not in ("", "muted", "no_player"):
+                    result["host_summary_spoken"] = True
             self.done.emit(result)
         except Exception as exc:       # noqa: BLE001 —— 网络 / 配置错误回窗口
+            self._remember_meeting()
+            self._drain_playback()
             if self._stop:
                 self.done.emit({"stopped": True, "reason": "stopped",
                                 "rounds": [], "transcript": []})
@@ -875,7 +1227,6 @@ class EntertainmentRoomDialog(QDialog):
         self.cfg = load_agent_config()
         conf = self.cfg.get("entertainment") or {}
         conf = conf if isinstance(conf, dict) else {}
-        self.enabled = conf.get("enabled") is True
         self.voice_capable = tts_adapter.QwenTTSPlayer.available()
         self.voice_default = (
             conf.get("voice", True) is not False and self.voice_capable)
@@ -896,16 +1247,10 @@ class EntertainmentRoomDialog(QDialog):
         root.addWidget(head)
         tip = QLabel(
             "5 个内置场景：单人 / 双人 / 三人 / 六人 / 十二人。语音开时"
-            "严格等上一句播完再问下一席；功能默认关，在 agent.json 的 "
-            "entertainment.enabled 打开后才能开始。")
+            "严格等上一句播完再问下一席；候选桌宠与桌宠空间同步。")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#7b8798;")
         root.addWidget(tip)
-        if not self.enabled:
-            warn = QLabel("当前为关闭状态：可以查看场景与估算，但不能开始讨论。")
-            warn.setWordWrap(True)
-            warn.setStyleSheet("color:#b06000;")
-            root.addWidget(warn)
 
         head_row = QHBoxLayout()
         who = QLabel("参会桌宠")
@@ -981,7 +1326,7 @@ class EntertainmentRoomDialog(QDialog):
         self.cb_search.setChecked(conf.get("search") is True)
         row.addWidget(self.cb_search)
 
-        self.chk_voice = QCheckBox("语音（严格串行）")
+        self.chk_voice = QCheckBox("语音（按席依次播放）")
         self.chk_voice.setChecked(self.voice_default)
         self.chk_voice.toggled.connect(self._on_voice_toggled)
         if not self.voice_capable:
@@ -989,12 +1334,6 @@ class EntertainmentRoomDialog(QDialog):
             self.chk_voice.setToolTip(
                 "未检测到 Qwen3-TTS（隔离 venv / 模型 / 播放器）")
         row.addWidget(self.chk_voice)
-        self.chk_backchannel = QCheckBox("接话音")
-        self.chk_backchannel.setToolTip("听者一句很轻的「嗯」，不占思考轮次")
-        self.chk_backchannel.setChecked(
-            conf.get("backchannel", True) is not False)
-        self.chk_backchannel.setEnabled(self.voice_capable)
-        row.addWidget(self.chk_backchannel)
         row.addStretch(1)
         left.addLayout(row)
 
@@ -1042,6 +1381,12 @@ class EntertainmentRoomDialog(QDialog):
 
         self._pool = build_pool(self.cfg, conf.get("pool"))
         self._picked = False                 # 刚打开时席位为空，等用户来选
+        self._live_bubble = None             # 正在按播放进度逐字显示的回复
+        self._live_seq = 0
+        self._closing_announced = False      # 「已结束」系统行是否已随收尾语音落下
+        self._type_timer = QTimer(self)      # 按音频时长逐字显示
+        self._type_timer.setInterval(40)
+        self._type_timer.timeout.connect(self._tick_live_text)
         self._rebuild_seats([])
         self._refresh_estimate()
         self._welcome()
@@ -1137,15 +1482,12 @@ class EntertainmentRoomDialog(QDialog):
             self._set_voice_checked(False)
             self.status.setText(
                 f"本场有 {missing} 个席位没有音档，已暂时切回纯文本。"
-                "点头像可以给嘉宾配内置音色。")
+                "桌宠的音色在桌宠空间配置；嘉宾可点头像选内置音色。")
         elif (not missing and self.voice_capable and self._voice_pref
               and not self.chk_voice.isChecked()):
             self._set_voice_checked(True)   # 嘉宾补位后恢复用户原来的选择
         self.chk_voice.setEnabled(
             self.voice_capable and self._worker is None and bool(self._seats))
-        self.chk_backchannel.setEnabled(
-            self.voice_capable and self._worker is None
-            and len(self._seats) >= 2)
         self.btn_go.setEnabled(real and self._worker is None)
         self._refresh_estimate()
 
@@ -1163,7 +1505,7 @@ class EntertainmentRoomDialog(QDialog):
         """讨论进行中锁住会改变席位/轮次的控件，结束后统一恢复。"""
         for widget in (self.cb_scene, self.btn_pick, self.cb_rounds,
                        self.token_picker, self.cb_search,
-                       self.chk_voice, self.chk_backchannel,
+                       self.chk_voice,
                        self.btn_history, self.ed_question):
             widget.setEnabled(enabled)
         if enabled:
@@ -1203,7 +1545,10 @@ class EntertainmentRoomDialog(QDialog):
         """单独试听这一席；后台合成，不占讨论门禁。"""
         card = self._seat_card(seat)
         if not isinstance(card, dict):
-            self.status.setText("该席还没有音色，先点「音色…」选一个。")
+            self.status.setText(
+                "嘉宾还没有音档，点头像选内置音色。"
+                if seat.get("guest") else
+                "该席还没有音色，先到桌宠空间给它配置音色。")
             return
         if not self.voice_capable:
             self.status.setText("当前环境未装好 Qwen3-TTS，无法试听。")
@@ -1230,7 +1575,7 @@ class EntertainmentRoomDialog(QDialog):
 
     def _edit_seat(self, index: int):
         if self._worker is not None:
-            self.status.setText("讨论进行中，先「停止」再改音色或接口。")
+            self.status.setText("讨论进行中，先「停止」再调整音量或静音。")
             return
         if not (0 <= index < len(self._seats)):
             return
@@ -1238,10 +1583,41 @@ class EntertainmentRoomDialog(QDialog):
         sku = str(seat.get("sku") or "")
         guest = bool(seat.get("guest"))
         menu = QMenu(self)
-        act_voice = menu.addAction(
-            "给嘉宾选内置音色…" if guest else "音色…")
-        act_voice.setToolTip(
-            "Qwen3-TTS 内置音色 / 参考音频、语速、音高、音量")
+        act_voice = None
+        if guest:
+            # 嘉宾不在桌宠空间里，只能给它一个本场内置音色
+            act_voice = menu.addAction("给嘉宾选内置音色…")
+            act_voice.setToolTip(
+                "Qwen3-TTS 内置音色 / 语速 / 音高 / 音量（只在本场生效）")
+        else:
+            # 只读展示桌宠空间里已有的配置；接口 / 音色都在那边改
+            try:
+                from .chat_contract import pet_chat_override
+                from .meeting_room_ui import _api_label
+                from .model_profiles import load_profiles
+            except ImportError:
+                from chat_contract import pet_chat_override
+                from meeting_room_ui import _api_label
+                from model_profiles import load_profiles
+            chat = pet_chat_override(
+                self.cfg, sku, str(seat.get("stem") or ""))
+            if chat:
+                try:
+                    profiles = load_profiles()
+                except Exception:          # noqa: BLE001 —— 读不到按模型名显示
+                    profiles = {}
+                api_text = _api_label(chat, profiles) or str(
+                    chat.get("model") or "未命名接口")
+            else:
+                api_text = "跟随全局"
+            card = seat.get("card")
+            voice_text = (str(card.get("speaker_id") or "自定义音色")
+                          if isinstance(card, dict) else "无音档")
+            info = menu.addAction(
+                f"接口：{api_text}  ·  音色：{voice_text}"
+                "（在桌宠空间修改）")
+            info.setEnabled(False)
+        menu.addSeparator()
         act_mute = menu.addAction(
             "取消静音" if seat.get("muted") else "静音（只显示文本）")
         act_up = menu.addAction("音量 +10%")
@@ -1252,37 +1628,6 @@ class EntertainmentRoomDialog(QDialog):
             menu.addSeparator()
             act_att = menu.addAction("对 TA 的态度（只读）…")
             act_med = menu.addAction("调解：对 TA +1 心")
-        api = None
-        if not guest:
-            api = menu.addMenu("接口 / 模型")
-            try:
-                from .chat_contract import pet_chat_override
-                from .model_profiles import load_profiles
-            except ImportError:
-                from chat_contract import pet_chat_override
-                from model_profiles import load_profiles
-            profiles = load_profiles()
-            stem = str(seat.get("stem") or "")
-            cur = pet_chat_override(load_agent_config(), sku, stem)
-            cur_base = str(cur.get("base_url") or "")
-            cur_model = str(cur.get("model") or "")
-            if profiles:
-                for name in sorted(profiles):
-                    entry = profiles[name]
-                    hit = (str(entry.get("base_url") or "") == cur_base
-                           and str(entry.get("model") or "") == cur_model)
-                    act = api.addAction(("✓ " if hit else "") + name)
-                    act.triggered.connect(
-                        lambda _=False, n=name, e=entry, s=sku, t=stem:
-                        self._bind_api(s, t, n, e))
-            else:
-                act = api.addAction("（还没有保存的配置）")
-                act.setEnabled(False)
-            if cur:
-                api.addSeparator()
-                act = api.addAction("跟随全局（清除绑定）")
-                act.triggered.connect(
-                    lambda _=False, s=sku, t=stem: self._clear_api(s, t))
         chosen = menu.exec(QCursor.pos())
         if chosen is act_voice:
             self._edit_voice(sku, str(seat.get("stem") or ""), seat)
@@ -1388,42 +1733,6 @@ class EntertainmentRoomDialog(QDialog):
         dlg.accepted.connect(_save)
         dlg.show()
 
-    def _bind_api(self, sku: str, stem: str, name: str, entry: dict):
-        try:
-            from .chat_contract import (apply_pet_chat_profile,
-                                        apply_sku_chat_profile)
-        except ImportError:
-            from chat_contract import (apply_pet_chat_profile,
-                                       apply_sku_chat_profile)
-        try:
-            if stem:
-                apply_pet_chat_profile(sku, stem, entry)
-            else:
-                apply_sku_chat_profile(sku, entry)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "接口 / 模型", f"保存失败：{exc}")
-            return
-        self.cfg = load_agent_config()
-        self.status.setText(f"「{sku}」已改用「{name}」，只影响这只桌宠。")
-
-    def _clear_api(self, sku: str, stem: str = ""):
-        try:
-            from .chat_contract import (clear_pet_chat_profile,
-                                        clear_sku_chat_profile)
-        except ImportError:
-            from chat_contract import (clear_pet_chat_profile,
-                                       clear_sku_chat_profile)
-        try:
-            if stem:
-                clear_pet_chat_profile(sku, stem)
-            else:
-                clear_sku_chat_profile(sku)
-        except OSError as exc:
-            QMessageBox.warning(self, "接口 / 模型", f"保存失败：{exc}")
-            return
-        self.cfg = load_agent_config()
-        self.status.setText(f"「{sku}」已回到全局接口，桌宠空间同步生效。")
-
     def _reload_cards(self):
         try:
             from .voice_card import load_voice_card
@@ -1440,7 +1749,8 @@ class EntertainmentRoomDialog(QDialog):
         self._update_seat_ui()
 
     def _pick_seats(self):
-        # 重新扫一遍素材与音档，避免窗口开着的时候新生成的桌宠看不到
+        # 重新扫一遍素材、音档和接口绑定，避免窗口开着的时候新配置看不到
+        self.cfg = load_agent_config()
         conf = self.cfg.get("entertainment") or {}
         self._pool = build_pool(self.cfg, conf.get("pool"))
         dialog = SeatPickerDialog(
@@ -1485,12 +1795,9 @@ class EntertainmentRoomDialog(QDialog):
     def _start(self):
         if self._worker is not None and self._worker.isRunning():
             return
-        if not self.enabled:
-            QMessageBox.information(
-                self, "娱乐讨论",
-                "功能默认关闭。\n在 ~/.config/desktop_pet/agent.json 里写入\n"
-                '{"entertainment": {"enabled": true}} 后再打开。')
-            return
+        # 开始前重读配置与音档：桌宠空间里刚改的接口 / 密钥 / 音色立即生效
+        self.cfg = load_agent_config()
+        self._reload_cards()
         question = self.ed_question.toPlainText().strip()
         if not question:
             self.status.setText("先写一个话题。")
@@ -1528,7 +1835,10 @@ class EntertainmentRoomDialog(QDialog):
             sku = seat["sku"]
             stem = str(seat.get("stem") or "")
             chat = pet_chat_override(self.cfg, sku, stem)
-            cfg = role_config(self.cfg, {"chat": chat or {}})
+            # 讨论要的是自然语言，不是 JSON；全局 json_mode 不能带进来，
+            # 否则部分服务（如阿里云 MaaS）会因提示词不含 json 直接 400。
+            seat_chat = dict(chat or {}, json_mode="off")
+            cfg = role_config(self.cfg, {"chat": seat_chat})
             agents.append({"name": seat["name"], "sku": sku,
                            "stem": stem,
                            "key": str(seat.get("key") or sku),
@@ -1588,18 +1898,19 @@ class EntertainmentRoomDialog(QDialog):
             f"进行中：{len(agents)} 席 × "
             f"{'讨论到底' if until else str(rounds) + ' 轮'}"
             + ("，联网" if use_search else "")
-            + ("（语音串行）" if voice else "（纯文本）")
+            + ("（语音按序播放）" if voice else "（纯文本）")
             + search_note)
+        self._closing_announced = False
         self._worker = EntertainmentWorker(
             agents, question, rounds, voice=voice,
             gate=gate, players=self._players,
             avg_audio_seconds=self._avg_audio_seconds(),
-            backchannel=self.chk_backchannel.isChecked(),
             max_tokens=max_tokens or None, until_done=until,
             until_rounds=self.until_rounds if until else None,
             start_round=start_round, carry=carry,
             web_search=use_search, parent=self)
         self._worker.step.connect(self._on_step)
+        self._worker.speech.connect(self._on_speech)
         self._worker.reply.connect(self._on_reply)
         self._worker.done.connect(
             lambda result: self._on_done(result, question, seats, voice))
@@ -1609,12 +1920,15 @@ class EntertainmentRoomDialog(QDialog):
         self._worker.start()
 
     def _on_step(self, seat_no: int, name: str):
-        self.status.setText(f"第 {seat_no} 次发言：{name}…")
+        # 这里只表示轮到谁开始生成，还没出声；「第几次发言」由播报侧统计。
+        self.status.setText(f"{name} 准备中…")
         if self._agent_names:
-            self.scene.set_active((seat_no - 1) % len(self._agent_names))
+            self.scene.set_active((seat_no - 1) % len(self._agent_names),
+                                  "准备中…")
 
     def _gap_ms(self) -> int:
-        return self._conf_int("gap_ms", 200, 0, 2000)
+        # 下一条已经预合成，默认不再额外停顿，说完直接接上。
+        return self._conf_int("gap_ms", 0, 0, 2000)
 
     def _timeout_ms(self) -> int:
         # 首次发言要加载 Qwen 模型，15s 会误判超时；放到 60s 仍可配置。
@@ -1646,6 +1960,7 @@ class EntertainmentRoomDialog(QDialog):
         if worker is not None and self._worker is not worker:
             return                     # 旧线程的迟到信号，不要清掉新会话
         self._worker = None
+        self._stop_live_typing()
         self.btn_go.setEnabled(True)
         self.btn_cancel.setEnabled(False)
         self.scene.set_active(-1)
@@ -1683,12 +1998,13 @@ class EntertainmentRoomDialog(QDialog):
 
     # ---------- 聊天框 ----------
     def _welcome(self):
+        self._stop_live_typing()
         self.chat.clear()
         self.chat.append(
             "<div style='color:#5b4a3a;font-weight:700;margin-bottom:4px;'>"
             "讨论桌已就位</div>"
             "<div style='color:#7b8798;'>从上方「＋ 添加桌宠」邀请"
-            "桌宠空间里的桌宠；点头像可以改它的音色和接口。</div>")
+            "桌宠空间里的桌宠；点头像可以静音、调音量或试听。</div>")
 
     def _round_avatar(self, png: str) -> str:
         """把方形立绘裁成圆形头像（QTextBrowser 不支持 CSS 圆角）。"""
@@ -1755,12 +2071,158 @@ class EntertainmentRoomDialog(QDialog):
             f"{head}{body}{extra}</td></tr></table></td>"
             "</tr></table>")
 
+    def _scroll_chat(self):
+        bar = self.chat.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _on_speech(self, event: dict):
+        """语音开始后，按音频时长把整段文字逐字打到气泡里。"""
+        if not isinstance(event, dict):
+            return
+        chunk = str(event.get("text") or "")
+        if not chunk:
+            return
+        key = (event.get("round"), str(event.get("agent") or ""))
+        round_no = event.get("round")
+        if round_no == 0 and not self._closing_announced:
+            # 主持收尾开始出声：先把「已结束」落在气泡上方，顺序与以前一致。
+            self._closing_announced = True
+            errors = int(event.get("errors") or 0)
+            self._append_system(
+                "已结束：" + ("已停止" if event.get("stopped") else "轮次到顶")
+                + (f"（{errors} 条发言失败，原因见上方）" if errors else ""))
+        self.status.setText(
+            f"发言中：{event.get('agent') or ''}"
+            + (f"（第{round_no}轮）" if isinstance(round_no, int) and round_no else ""))
+        agent = str(event.get("agent") or "")
+        if agent in self._agent_names:
+            self.scene.set_active(self._agent_names.index(agent), "发言中…")
+        live = self._live_bubble
+        if live is not None and live.get("key") == key:
+            # 同一回复的后续片段：先把上一段补完，再并到同一气泡继续
+            self._flush_live_text(live)
+            live["text"] = str(live.get("text") or "") + chunk
+        else:
+            live = self._open_live_bubble(event)
+            if live is None:
+                return
+            live["text"] = chunk
+            duration = event.get("duration")
+            live["duration"] = (
+                float(duration) if isinstance(duration, (int, float))
+                else 0.0)
+            if live["duration"] <= 0:
+                live["duration"] = max(1.0, 0.06 * len(chunk) + 0.6)
+            live["started"] = time.monotonic()
+            self._live_bubble = live
+        if not self._type_timer.isActive():
+            self._type_timer.start()
+
+    def _flush_live_text(self, live: dict):
+        """把当前气泡里还没显示的文字一次性补完。"""
+        cursor = live.get("cursor")
+        text = str(live.get("text") or "")
+        pos = int(live.get("pos") or 0)
+        if cursor is not None and not cursor.isNull() and pos < len(text):
+            cursor.insertText(text[pos:])
+            live["pos"] = len(text)
+            self._scroll_chat()
+
+    def _tick_live_text(self):
+        """按播放进度插入字符：播到哪就显示到哪，不打断音频。"""
+        live = self._live_bubble
+        if live is None:
+            self._type_timer.stop()
+            return
+        cursor = live.get("cursor")
+        if cursor is None or cursor.isNull():
+            self._stop_live_typing()
+            return
+        text = str(live.get("text") or "")
+        duration = float(live.get("duration") or 0) or 1.0
+        elapsed = time.monotonic() - float(live.get("started") or 0)
+        target = (len(text) if elapsed >= duration
+                  else int(len(text) * max(0.0, elapsed) / duration))
+        pos = int(live.get("pos") or 0)
+        if target > pos:
+            cursor.insertText(text[pos:target])
+            live["pos"] = target
+            self._scroll_chat()
+        if live["pos"] >= len(text):
+            self._type_timer.stop()
+
+    def _stop_live_typing(self):
+        self._type_timer.stop()
+        self._live_bubble = None
+
+    def _open_live_bubble(self, event: dict):
+        """先摆好空气泡，返回可继续插入的游标。"""
+        round_no = event.get("round")
+        if round_no == 0:
+            prefix = "主持收尾"
+        else:
+            prefix = (f"第{round_no}轮 · "
+                      if isinstance(round_no, int) and round_no else "")
+        agent = str(event.get("agent") or "")
+        self._live_seq += 1
+        marker = f"DP_LIVE_{self._live_seq}_X"
+        head = (f"<div style='color:#9a8b7a;font-size:11px;"
+                f"margin-bottom:2px;'>{html.escape(prefix)}</div>"
+                if prefix else "")
+        self.chat.append(
+            "<table width='100%' cellspacing='0' cellpadding='4' "
+            "style='margin:6px 0;'><tr>"
+            f"<td width='42' valign='top'>"
+            f"{self._avatar_cell(self._seat_png.get(agent, ''))}</td>"
+            "<td><table width='100%' cellspacing='0' cellpadding='8' "
+            "style='background:#f3f7f0;'><tr><td style='color:#3f3a33;'>"
+            f"{head}{marker}</td></tr></table></td>"
+            "</tr></table>")
+        cursor = self.chat.document().find(marker)
+        if cursor.isNull():
+            return None
+        cursor.insertText("")          # 清掉占位符，游标停在文字起点
+        return {"key": (round_no, agent), "cursor": cursor,
+                "text": "", "pos": 0, "duration": 0.0}
+
+    def _finish_live_bubble(self, reply: dict, note: str) -> bool:
+        """补上没显示的文字并收尾；没有正在显示的气泡时返回 False。"""
+        round_no = reply.get("round")
+        agent = str(reply.get("agent") or "")
+        live = self._live_bubble
+        if live is None or live.get("key") != (round_no, agent):
+            return False
+        self._type_timer.stop()
+        self._flush_live_text(live)
+        self._live_bubble = None
+        cursor = live.get("cursor")
+        if cursor is None or cursor.isNull():
+            return True
+        if note:
+            cursor.insertHtml(
+                f"<span style='color:#b06000;font-size:11px;'>"
+                f"{html.escape(note)}</span>")
+            self._scroll_chat()
+        return True
+
     def _append_system(self, text: str):
         self.chat.append(
             f"<div style='color:#8a7f72;margin:6px 0;'>{html.escape(text)}</div>")
 
+    def _append_error(self, text: str):
+        self.chat.append(
+            f"<div style='color:#b23a3a;margin:6px 0;'>{html.escape(text)}</div>")
+
     def _on_reply(self, reply: dict):
         if not isinstance(reply, dict):
+            return
+        round_no = reply.get("round")
+        prefix = f"第{round_no}轮 · " if isinstance(round_no, int) and round_no else ""
+        if reply.get("error"):
+            detail = str(reply.get("error_msg") or "").strip()
+            self._append_error(
+                f"{prefix}{reply.get('agent') or '桌宠'} 发言失败："
+                f"{detail or '空 / 失败'}")
             return
         text = str(reply.get("text") or "")
         if not text:
@@ -1776,8 +2238,8 @@ class EntertainmentRoomDialog(QDialog):
             note = "（该席没有播放器，仅显示文本）"
         elif reply.get("playback") == "muted":
             note = "（本席已静音）"
-        round_no = reply.get("round")
-        prefix = f"第{round_no}轮 · " if isinstance(round_no, int) and round_no else ""
+        if self._finish_live_bubble(reply, note):
+            return                    # 文字已经随语音逐字显示过，不再重复
         self._chat_bubble(
             text, self._seat_png.get(str(reply.get("agent") or ""), ""),
             note=note, prefix=prefix)
@@ -1785,19 +2247,34 @@ class EntertainmentRoomDialog(QDialog):
     def _on_done(self, result: dict, question: str, seats: list[dict],
                  voice: bool):
         result = result if isinstance(result, dict) else {}
+        self.status.setText("已停止" if result.get("stopped") else "已结束")
         rows = list(result.get("rounds") or [])
         if self._resume_prior:
             merged = dict(result)
             merged["rounds"] = list(self._resume_prior) + rows
             result = merged
             rows = merged["rounds"]
-        self._append_system(
-            "已结束：" + ("已停止" if result.get("stopped") else "轮次到顶"))
+        if not self._closing_announced:
+            self._append_system(
+                "已结束：" + ("已停止" if result.get("stopped") else "轮次到顶")
+                + (f"（{int(result.get('errors') or 0)} 条发言失败，原因见上方）"
+                   if result.get("errors") else ""))
+        self._closing_announced = False
         if result.get("host_summary"):
-            host_png = self._seat_png.get(
-                str(self._seats[0].get("name") or ""), "") if self._seats else ""
-            self._chat_bubble(
-                str(result["host_summary"]), host_png, prefix="主持收尾")
+            host_name = (str(self._seats[0].get("name") or "")
+                         if self._seats else "")
+            host_png = self._seat_png.get(host_name, "")
+            playback = str(result.get("host_summary_playback") or "")
+            note = {"timeout": "（播放未完成，已按超时放行）",
+                    "playback_failed": "（播放失败，已回退文本）",
+                    "cancelled": "（已停止）"}.get(playback, "")
+            shown = (bool(result.get("host_summary_spoken"))
+                     and self._finish_live_bubble(
+                         {"round": 0, "agent": host_name}, note))
+            if not shown:
+                self._chat_bubble(
+                    str(result["host_summary"]), host_png,
+                    note=note, prefix="主持收尾")
         max_round = max([int(r.get("round") or 0) for r in rows
                          if isinstance(r, dict)] + [1])
         try:
@@ -1828,6 +2305,8 @@ class EntertainmentRoomDialog(QDialog):
         self._resume_round = 1
 
     def _on_failed(self, msg: str):
+        self._stop_live_typing()
+        self._append_error("失败：" + str(msg))
         self.status.setText("失败：" + str(msg)[:200])
 
     def _show_history(self):

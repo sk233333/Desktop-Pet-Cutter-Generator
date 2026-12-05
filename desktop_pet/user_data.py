@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -44,6 +45,21 @@ def config_root() -> Path:
 
 def assets_root() -> Path:
     return data_root() / "assets"
+
+
+def pet_label(sku, stem="", root=None) -> str:
+    """按素材 manifest 的 ``label`` 取桌宠真实显示名；读不到返回空串。"""
+    folder = Path(root) if root else assets_root()
+    try:
+        data = json.loads(
+            (folder / str(sku) / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    want = str(stem or "")
+    for item in data.get("items") or []:
+        if isinstance(item, dict) and str(item.get("stem") or "") == want:
+            return str(item.get("label") or "").strip()
+    return ""
 
 
 def program_root() -> Path:

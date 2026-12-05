@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""人设编辑最小集：性格形式层 / 故事层两个 tab。
+"""人设编辑最小集：对主人 / 性格形式层 / 故事层三个 tab。
 
 只改用户自备的 ``persona/<sku>__<stem>.json`` 与
 ``lore/<sku>__<stem>.json``；不碰 manifest / schema / agent.json。
@@ -15,9 +15,9 @@ import os
 from pathlib import Path
 
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-                             QLineEdit, QMessageBox, QPushButton,
-                             QTableWidget, QTableWidgetItem, QTabWidget,
-                             QVBoxLayout, QWidget)
+                             QLineEdit, QMessageBox, QPlainTextEdit,
+                             QPushButton, QTableWidget, QTableWidgetItem,
+                             QTabWidget, QVBoxLayout, QWidget)
 
 try:
     from .persona_card import (SPEC as CARD_SPEC, default_root as card_root,
@@ -60,11 +60,35 @@ def save_layers(sku, stem, layers, root=None) -> bool:
     if stem:
         payload["stem"] = str(stem)
     for key in ("name", "contradiction", "answer_shape", "never_says",
-                "interaction_examples", "style_metrics", "voice_preset"):
+                "interaction_examples", "style_metrics", "voice_preset",
+                "owner_identity"):
         if key in card:
             payload[key] = card[key]
     if layers:
         payload["layers"] = layers
+    if normalize_persona(payload, sku, stem) is None:
+        return False
+    p = persona_path(sku, None, stem)
+    return bool(p) and _write_json(Path(root) / p.name if root else p, payload)
+
+
+def save_owner_identity(sku, stem, text, root=None) -> bool:
+    """只替换「对主人」段，其余字段（含 layers）沿用现有卡；空串表示删除。"""
+    card = load_persona(sku, None, stem) or {}
+    payload = {"spec": card.get("spec") or CARD_SPEC,
+               "spec_version": card.get("spec_version") or "1.0",
+               "sku": str(sku)}
+    if stem:
+        payload["stem"] = str(stem)
+    for key in ("name", "contradiction", "answer_shape", "never_says",
+                "interaction_examples", "style_metrics", "voice_preset"):
+        if key in card:
+            payload[key] = card[key]
+    if card.get("layers"):
+        payload["layers"] = card["layers"]
+    value = str(text or "").strip()
+    if value:
+        payload["owner_identity"] = value
     if normalize_persona(payload, sku, stem) is None:
         return False
     p = persona_path(sku, None, stem)
@@ -185,6 +209,27 @@ class PersonaLoreTab(QWidget):
         return out
 
 
+class PersonaOwnerTab(QWidget):
+    """「对主人」：用户自述身份与共同故事，单聊每轮注入。"""
+
+    def __init__(self, text=""):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            "写下你是这只桌宠的谁、你们之间的故事或约定。"
+            "单聊时每轮都会带上；对话结束后仍按「关系 / 自动记忆」"
+            "开关累计好感度与记忆。"))
+        self.editor = QPlainTextEdit()
+        self.editor.setPlaceholderText(
+            "例如：我是你的主人，也是每天陪你整理桌面的朋友。"
+            "我们约好不替对方做决定，遇到难事可以先说结论。")
+        self.editor.setPlainText(str(text or ""))
+        lay.addWidget(self.editor, 1)
+
+    def text(self) -> str:
+        return self.editor.toPlainText().strip()
+
+
 class PersonaEditorDialog(QDialog):
     def __init__(self, parent, sku: str, stem: str = ""):
         super().__init__(parent)
@@ -195,8 +240,10 @@ class PersonaEditorDialog(QDialog):
         card = load_persona(sku, None, stem) or {}
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
+        self.tab_owner = PersonaOwnerTab(card.get("owner_identity") or "")
         self.tab_layers = PersonaLayerTab(card.get("layers") or [])
         self.tab_lore = PersonaLoreTab(load_lore(sku, stem))
+        self.tabs.addTab(self.tab_owner, "对主人")
         self.tabs.addTab(self.tab_layers, "性格形式层")
         self.tabs.addTab(self.tab_lore, "故事层")
         layout.addWidget(self.tabs, 1)
@@ -211,6 +258,9 @@ class PersonaEditorDialog(QDialog):
         layers = self.tab_layers.layers()
         if layers and not 2 <= len(layers) <= 3:
             QMessageBox.warning(self, "格式不对", "性格形式层需要 2–3 层。")
+            return
+        if not save_owner_identity(self.sku, self.stem, self.tab_owner.text()):
+            QMessageBox.warning(self, "保存失败", "「对主人」没有写入。")
             return
         if not save_layers(self.sku, self.stem, layers):
             QMessageBox.warning(self, "保存失败",

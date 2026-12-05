@@ -268,6 +268,11 @@ def stream_chat(cfg: dict, sys_msg: str, messages: list[dict], *,
     for field in ("key_file", "keyring"):
         if override.get(field):
             key_chat[field] = override[field]
+    # 单只桌宠自带的 key_file 是这份绑定的专属凭据：钥匙串按 key_env
+    # 存的是全局共用那把，若让它优先，会把全局 key 发到别的服务（绑定
+    # 后一直 401）。按「配置专属密钥」处理，不回退全局槽位。
+    if override.get("key_file"):
+        key_chat["profile_key_only"] = True
     key_cfg = cfg
     if key_chat != chat:
         key_cfg = dict(cfg)
@@ -440,6 +445,9 @@ def complete_once(cfg: dict, sys_msg: str, messages: list[dict], *,
     for field in ("key_file", "keyring"):
         if override.get(field):
             key_chat[field] = override[field]
+    # 同 stream_chat：桌宠专属 key_file 不被全局钥匙串槽位覆盖。
+    if override.get("key_file"):
+        key_chat["profile_key_only"] = True
     key_cfg = cfg
     if key_chat != chat:
         key_cfg = dict(cfg)

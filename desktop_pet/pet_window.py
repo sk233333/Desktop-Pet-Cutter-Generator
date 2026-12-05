@@ -124,6 +124,73 @@ def _keep_voice_worker(w):
     w.finished.connect(lambda: _LIVE_VOICE_WORKERS.discard(w))
 
 
+_WIN32_U32 = None
+_WIN32_U32_READY = False
+
+
+def _win32_user32():
+    """Windows user32 句柄（带参数类型）；非 Windows 或加载失败返回 None。"""
+    global _WIN32_U32, _WIN32_U32_READY
+    if not _WIN32_U32_READY:
+        _WIN32_U32_READY = True
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                u = ctypes.WinDLL("user32", use_last_error=True)
+                u.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+                u.GetWindowLongW.restype = ctypes.c_long
+                u.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+                u.GetWindow.restype = wintypes.HWND
+                u.IsWindowVisible.argtypes = [wintypes.HWND]
+                u.IsWindowVisible.restype = wintypes.BOOL
+                u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND,
+                                           ctypes.c_int, ctypes.c_int,
+                                           ctypes.c_int, ctypes.c_int,
+                                           ctypes.c_uint]
+                u.SetWindowPos.restype = wintypes.BOOL
+                _WIN32_U32 = u
+            except Exception:
+                _WIN32_U32 = None
+    return _WIN32_U32
+
+
+def win32_keep_topmost(hwnd: int) -> bool:
+    """Windows：桌宠被普通窗口盖住时重新置顶，返回是否做了修正。
+
+    桌宠窗口本身带 WS_EX_TOPMOST，但用久了偶尔会被普通窗口压住：
+    置顶位被系统清掉，或紧邻上方真的压着一个非置顶窗口。两种情况都在
+    这里判断，只在被普通窗口盖住时 SetWindowPos(HWND_TOPMOST)，
+    不跟气泡 / 输入框 / 其他置顶窗口抢层级。
+    """
+    u = _win32_user32()
+    if u is None or not hwnd:
+        return False
+    from ctypes import wintypes
+    GWL_EXSTYLE = -20
+    WS_EX_TOPMOST = 0x00000008
+    GW_HWNDPREV = 3
+    # 不缩放 / 不移动 / 不激活 / 不重排 owner：只把窗口抬回置顶层
+    SWP_FLAGS = 0x0001 | 0x0002 | 0x0010 | 0x0200
+    h = wintypes.HWND(hwnd)
+    try:
+        covered = not (u.GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST)
+        if not covered:
+            prev = u.GetWindow(h, GW_HWNDPREV)
+            while prev:
+                if u.IsWindowVisible(prev):
+                    covered = not (u.GetWindowLongW(prev, GWL_EXSTYLE)
+                                   & WS_EX_TOPMOST)
+                    break
+                prev = u.GetWindow(prev, GW_HWNDPREV)
+        if not covered:
+            return False
+        u.SetWindowPos(h, wintypes.HWND(-1), 0, 0, 0, 0, SWP_FLAGS)
+        return True
+    except Exception:
+        return False
+
+
 def prefer_xcb():
     """Wayland 会话下优先切到 XWayland（xcb），必须在 QApplication 之前调用。
 
@@ -523,6 +590,12 @@ class PetWindow(QWidget):
         self._sys_moving = False
         self._pointer = None          # 最近一次鼠标事件位置（Wayland 用）
         self.setMouseTracking(True)
+        # 置顶兜底：桌宠偶尔会被后开的普通窗口盖住（Windows 上最常见）。
+        # 定时检查，只有真的被普通窗口压住时才重新置顶；不抢焦点。
+        self._top_guard = QTimer(self)
+        self._top_guard.setInterval(1200)
+        self._top_guard.timeout.connect(self._assert_topmost)
+        self._top_guard.start()
 
         # 每帧唯一状态源：blink / expr / gaze / bubble 都由 arbiter.resolve() 决定，
         # 任何地方都不再直接改表情状态（写入一律走 arbiter.request）。
@@ -585,6 +658,7 @@ class PetWindow(QWidget):
         self._chat_buf = ""
         self._chat_active_until = 0.0      # AI 对话窗口：小对话在此期间让路
         self._chat_bubble_text = ""
+        self._start_voice_warmup()     # 召唤即在后台加载 TTS，第一条回话不等模型
         self._overlay_hint = None      # 语义提示：只改取图，不改状态名
         if self.chat_enabled or mcp:
             try:
@@ -795,6 +869,40 @@ class PetWindow(QWidget):
         if scr is not None and not scr.availableGeometry().intersects(
                 self.frameGeometry()):
             self._place_bottom_right()
+        # hide/show（打开设置时藏起桌宠）之后个别平台会丢掉置顶位，
+        # 显示完立刻复核一次，不必等 1.2 秒的定时检查。
+        QTimer.singleShot(0, self._assert_topmost)
+
+    def _assert_topmost(self):
+        """置顶兜底：被普通窗口盖住时把桌宠重新抬回最上层。
+
+        Windows 用 ``win32_keep_topmost`` 判断「置顶位是否丢失 / 上方是否
+        压着非置顶窗口」，只有真被盖住才 SetWindowPos，不打断气泡、输入框
+        和其他置顶窗口的层级；其他平台用不抢焦点的 ``raise_()`` 兜底。
+        重新抬升后把这只桌宠自己的气泡 / token / 输入框再抬回来，
+        免得它们被宠物本体挡住。
+        """
+        if not self.isVisible() or self.isMinimized():
+            return
+        # 右键菜单 / 下拉框 / 模态对话框是临时置顶层：这期间不抢层级，
+        # 否则桌宠会被抬到菜单上面，把用户正在点的菜单挡住。
+        app = QApplication.instance()
+        if app is not None and (app.activePopupWidget() is not None
+                                or app.activeModalWidget() is not None):
+            return
+        if sys.platform == "win32":
+            if not win32_keep_topmost(int(self.winId())):
+                return
+        else:
+            self.raise_()
+        for w in (getattr(self, "_bubble_lbl", None),
+                  getattr(self, "_token_lbl", None),
+                  getattr(self, "_composer", None)):
+            try:
+                if w is not None and w.isVisible():
+                    w.raise_()
+            except RuntimeError:      # 弹层已经销毁（WA_DeleteOnClose）
+                continue
 
     # ---------- 动画 ----------
     def tick(self):
@@ -2121,6 +2229,31 @@ class PetWindow(QWidget):
         if seconds > 0:
             self._speak_until = max(self._speak_until,
                                     time.monotonic() + seconds)
+
+    def _start_voice_warmup(self):
+        """召唤时预热语音：后台拉起常驻子进程并加载该音档所需的模型。
+
+        只做加载，不出声、不生成音频；没开朗读或本机没装好 TTS 时直接跳过。
+        """
+        if not (self.chat_enabled and self._voice_reply_on()):
+            return
+        try:
+            from .voice_card import load_voice_card
+        except ImportError:
+            from voice_card import load_voice_card
+        card = (load_voice_card(self.sku, stem=getattr(self, "stem", ""))
+                if self.sku else None)
+        if not card:
+            return               # 没有音档就走外部 TTS/无声，不用预热 Qwen
+        try:
+            from . import tts_adapter
+        except ImportError:
+            import tts_adapter
+        if not tts_adapter.QwenTTSPlayer.available():
+            return
+        threading.Thread(
+            target=tts_adapter.QwenTTSPlayer(card).warm,
+            name="pet-tts-warm", daemon=True).start()
 
     def _start_speak(self, text: str) -> bool:
         """说话放后台线程：优先用这张 SKU 的音档，没音档时回退外部 TTS。

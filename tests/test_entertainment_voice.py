@@ -14,8 +14,8 @@ import math
 import wave
 from pathlib import Path
 
-from desktop_pet import (entertainment_policy as policy, playback_gate,
-                         tts_adapter, voice_card)
+from desktop_pet import (chat_contract, entertainment_policy as policy,
+                         playback_gate, tts_adapter, voice_card)
 from desktop_pet.meeting_history_store import (build_session, load_sessions,
                                                save_session, session_markdown)
 from desktop_pet.multi_agent_runtime import discuss
@@ -317,12 +317,6 @@ def test_sanitize_strips_prefix_meta_and_limits_sentences():
     assert "题面" not in policy.sanitize_reply("题面说了算。换个话题。")
 
 
-def test_backchannel_is_short_and_not_a_turn():
-    assert policy.is_backchannel("嗯")
-    assert policy.is_backchannel("啊？")
-    assert not policy.is_backchannel("我觉得可以")
-
-
 def test_system_prompt_injects_persona_when_enabled(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     root = tmp_path / ".config" / "desktop_pet" / "persona"
@@ -530,6 +524,146 @@ def test_cache_key_stable_and_cache_dir_env(tmp_path, monkeypatch):
     assert tts_adapter.cache_dir() == tmp_path
 
 
+def test_play_reports_full_text_before_audio(tmp_path, monkeypatch):
+    """整段连续合成、播放前回调全文与时长，界面据此逐字显示。"""
+    monkeypatch.setattr(tts_adapter, "cache_dir", lambda: tmp_path / "cache")
+    source = tmp_path / "synth.wav"
+    _write_wav(source, seconds=0.1, lead=0.0)
+
+    def fake_request(payload, timeout=180.0):
+        _write_wav(source, seconds=0.1, lead=0.0)
+        return {"ok": True, "wav": str(source)}
+
+    events: list[tuple] = []
+    monkeypatch.setattr(tts_adapter._WORKER, "request", fake_request)
+    monkeypatch.setattr(
+        tts_adapter, "_play_wav",
+        lambda path, stop: events.append(("play",)) or True)
+
+    player = tts_adapter.QwenTTSPlayer(
+        {"mode": "custom", "speaker_id": "Aiden", "lang": "Chinese"})
+    ok = player.play(
+        "第一句。第二句！",
+        on_chunk=lambda i, chunk, total, duration: events.append(
+            ("chunk", i, chunk, total, duration)))
+
+    assert ok is True
+    assert len(events) == 2
+    kind, index, chunk, total, duration = events[0]
+    assert (kind, index, chunk, total) == (
+        "chunk", 0, "第一句。第二句！", 1)
+    assert duration == pytest.approx(0.1, abs=0.02)   # 整段一个音频，不再逐句
+    assert events[1] == ("play",)
+
+
+def test_prewarm_synthesizes_once_then_play_hits_cache(tmp_path, monkeypatch):
+    """下一条先预热：只合成一次，播放时直接命中缓存，不再等 TTS。"""
+    monkeypatch.setattr(tts_adapter, "cache_dir", lambda: tmp_path / "cache")
+    source = tmp_path / "synth.wav"
+    calls: list[str] = []
+
+    def fake_request(payload, timeout=180.0):
+        calls.append(payload["text"])
+        _write_wav(source, seconds=0.1, lead=0.0)
+        return {"ok": True, "wav": str(source)}
+
+    monkeypatch.setattr(tts_adapter._WORKER, "request", fake_request)
+    monkeypatch.setattr(tts_adapter, "_play_wav", lambda path, stop: True)
+
+    player = tts_adapter.QwenTTSPlayer(
+        {"mode": "custom", "speaker_id": "Aiden", "lang": "Chinese"})
+    assert player.prewarm("下一句。") is True
+    assert player.play("下一句。") is True
+    assert calls == ["下一句。"]
+
+
+def test_warm_loads_model_without_synthesis(monkeypatch):
+    """召唤预热只发 warm 命令：加载模型，不合成、不出声。"""
+    calls: list[dict] = []
+
+    def fake_request(payload, timeout=180.0):
+        calls.append(payload)
+        return {"ok": True, "loaded": ["custom"]}
+
+    monkeypatch.setattr(tts_adapter._WORKER, "request", fake_request)
+    player = tts_adapter.QwenTTSPlayer(
+        {"mode": "custom", "speaker_id": "Aiden", "lang": "Chinese"})
+    assert player.warm() is True
+    assert calls == [{"cmd": "warm", "mode": "custom"}]
+
+
+def test_warm_uses_clone_mode_when_reference_audio(tmp_path, monkeypatch):
+    ref = tmp_path / "ref.wav"
+    _write_wav(ref, seconds=0.1, lead=0.0)
+    calls: list[dict] = []
+
+    def fake_request(payload, timeout=180.0):
+        calls.append(payload)
+        return {"ok": True}
+
+    monkeypatch.setattr(tts_adapter._WORKER, "request", fake_request)
+    player = tts_adapter.QwenTTSPlayer(
+        {"mode": "clone", "ref_audio": str(ref)})
+    assert player.warm() is True
+    assert calls[0]["mode"] == "clone"
+
+
+def test_pet_summon_warms_voice_in_background(monkeypatch):
+    """召唤桌宠时（已开朗读且有音档）后台预热，不等第一次回话才加载。"""
+    import types
+
+    from desktop_pet import pet_window
+
+    class _FakeThread:
+        def __init__(self, target, name="", daemon=False):
+            self.target = target
+            self.name = name
+
+        def start(self):
+            self.target()
+
+    warmed: list[dict] = []
+    monkeypatch.setattr(pet_window.threading, "Thread", _FakeThread)
+    monkeypatch.setattr(
+        voice_card, "load_voice_card",
+        lambda *a, **k: {"mode": "custom", "speaker_id": "Aiden"})
+    monkeypatch.setattr(
+        tts_adapter.QwenTTSPlayer, "available", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        tts_adapter.QwenTTSPlayer, "warm",
+        lambda self: warmed.append(self.card) or True)
+
+    window = types.SimpleNamespace(
+        chat_enabled=True, _chat_cfg={"chat": {"voice": True}},
+        sku="demo", stem="idle")
+    window._voice_reply_on = lambda: True
+    pet_window.PetWindow._start_voice_warmup(window)
+    assert warmed == [{"mode": "custom", "speaker_id": "Aiden"}]
+
+
+def test_pet_summon_skips_voice_warm_when_voice_off(monkeypatch):
+    import types
+
+    from desktop_pet import pet_window
+
+    started: list[str] = []
+
+    class _FakeThread:
+        def __init__(self, target, name="", daemon=False):
+            started.append(name)
+
+        def start(self):
+            raise AssertionError("没开朗读不该预热")
+
+    monkeypatch.setattr(pet_window.threading, "Thread", _FakeThread)
+    window = types.SimpleNamespace(
+        chat_enabled=True, _chat_cfg={"chat": {"voice": False}},
+        sku="demo", stem="idle")
+    window._voice_reply_on = lambda: False
+    pet_window.PetWindow._start_voice_warmup(window)
+    assert started == []
+
+
 def test_install_steps_are_copyable():
     steps = tts_adapter.install_steps()
     assert steps and all(isinstance(s, str) and s for s in steps)
@@ -579,3 +713,51 @@ def test_session_markdown_exports_rounds_and_summary():
     assert "讨论到底" in md
     assert "**甲**：你好" in md
     assert "## 主持人总结" in md and "总结" in md
+
+
+def test_entertainment_enabled_by_default(tmp_path):
+    """配置层缺省为 true；界面已不提供开关，不再读取这个字段。"""
+    cfg = chat_contract.load_agent_config(tmp_path / "missing.json")
+    assert cfg["entertainment"]["enabled"] is True
+
+    off = tmp_path / "agent.json"
+    off.write_text('{"entertainment": {"enabled": false}}', encoding="utf-8")
+    assert (chat_contract.load_agent_config(off)["entertainment"]
+            ["enabled"] is False)
+
+
+def test_entertainment_pool_reuses_office_meeting_pet_space(tmp_path,
+                                                            monkeypatch):
+    """候选池与「办公桌开会」同源：沿用它的桌宠空间名单与逐形象命名。"""
+    from desktop_pet import entertainment_room_ui as room
+    from desktop_pet import meeting_room_ui as meeting
+
+    monkeypatch.setattr(meeting, "load_pets", lambda: [
+        {"sku": "custom", "stem": "3b3d9f", "name": "小乙",
+         "png": tmp_path / "a.png", "label": ""},
+        {"sku": "custom", "stem": "demo_pet_anime3_pet", "name": "小丙",
+         "png": tmp_path / "b.png", "label": ""},
+    ])
+    cards = {"custom::3b3d9f": {"speaker_id": "Serena"}}
+    pets = room._manifest_pets({}, cards)
+    assert [p["name"] for p in pets] == ["小乙", "小丙"]
+    assert pets[0]["key"] == "custom::3b3d9f"
+    assert pets[0]["card"]["speaker_id"] == "Serena"
+    assert pets[1]["card"] is None
+
+
+def test_pet_png_reads_pet_space_root(tmp_path, monkeypatch):
+    """SKU 级兜底图也读桌宠空间根目录，而不是仓库内旧副本。"""
+    from desktop_pet import entertainment_room_ui as room
+    from desktop_pet import user_data
+
+    sku_dir = tmp_path / "skusample"
+    sku_dir.mkdir()
+    (sku_dir / "manifest.json").write_text(
+        json.dumps({"items": [{"stem": "a"}]}), encoding="utf-8")
+    (sku_dir / "a.png").write_bytes(b"x")
+    monkeypatch.setattr(user_data, "assets_root", lambda: tmp_path)
+    assert room._pet_png("skusample") == str(sku_dir / "a.png")
+
+
+

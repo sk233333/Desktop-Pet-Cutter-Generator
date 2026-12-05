@@ -40,7 +40,6 @@ ORAL_RULES = (
 META_WORDS = ("题面", "系统标注", "系统给出", "按要求", "以它为准",
               "以该信息为准", "直接采用", "不自行推算", "信息为准")
 
-BACKCHANNELS = ("嗯", "嗯嗯", "啊？", "哦", "是吗", "真的？", "然后呢")
 _SENTENCE_SPLIT = re.compile(r"([^。！？!?；;\n]*[。！？!?；;\n]?)")
 _LEAD_PREFIX = re.compile(
     r"^(?:结论是|结论|答案是|答案|回答是|回答|简答|总之)\s*[：:，,、]\s*")
@@ -129,13 +128,6 @@ def sanitize_reply(text: str) -> str:
     value = _drop_meta(value)
     value = limit_sentences(value, MAX_SENTENCES)
     return value[:MAX_REPLY_CHARS].strip()
-
-
-def is_backchannel(text: str) -> bool:
-    """极短应声：只作表现层提示音，不占思考轮次。"""
-    value = re.sub(r"[\s，,。！？!?…~～]+", "", str(text or ""))
-    return value in {re.sub(r"[\s，,。！？!?…~～]+", "", x)
-                     for x in BACKCHANNELS}
 
 
 def preflight(seats: int, rounds: int,

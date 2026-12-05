@@ -48,6 +48,7 @@ MIN_LAYERS = 2
 MAX_LAYER_TRIGGER = 60
 MAX_LAYER_EXPRESSION = 120
 MAX_LAYER_BREAK = 60
+MAX_OWNER_IDENTITY = 600
 # 被击穿条件只写「形态触发」；出现身世 / 事件词就整张卡作废，防止给模型递钩子
 BREAK_BANNED = ("创伤", "身世", "童年", "小时候", "遭遇", "过去",
                 "家庭", "亲人", "父母", "死亡", "去世", "遗弃")
@@ -60,7 +61,7 @@ RUNTIME_RULES = ("第一句只给结论值；不自述推理、不说明信息�
 FIELD_KEYS = {
     "spec", "spec_version", "sku", "stem", "name", "contradiction", "layers",
     "answer_shape", "never_says", "interaction_examples", "style_metrics",
-    "voice_preset",
+    "voice_preset", "owner_identity",
 }
 METRIC_KEYS = {"max_sentence_chars", "emoji"}
 
@@ -243,6 +244,7 @@ def normalize_persona(raw, sku, stem="") -> dict | None:
         examples = _examples(raw)
         metrics = _metrics(raw)
         layers = _layers(raw)
+        owner_identity = _text(raw, "owner_identity", MAX_OWNER_IDENTITY)
         voice = raw.get("voice_preset")
         if voice is not None and voice not in VOICE_PRESETS:
             raise ValueError("voice_preset")
@@ -276,6 +278,8 @@ def normalize_persona(raw, sku, stem="") -> dict | None:
         card["style_metrics"] = metrics
     if voice:
         card["voice_preset"] = voice
+    if owner_identity:
+        card["owner_identity"] = owner_identity
     return card
 
 
@@ -375,6 +379,20 @@ def persona_block(sku, cfg=None, path=None, mode="chat", stem="") -> str:
     if task and len(block) > MAX_TASK_BLOCK:
         block = block[:MAX_TASK_BLOCK].rstrip() + "…"
     return block
+
+
+def owner_block(sku, path=None, stem="") -> str:
+    """主人自述的身份与共同故事；没有就返回空串。
+
+    不受 ``persona.enabled`` 影响：只要写过这段，单聊每轮都会带上，
+    让桌宠始终知道「你是谁」。语气是说明而不是可复述台词。
+    """
+    card = load_persona(sku, path, stem)
+    text = str((card or {}).get("owner_identity") or "").strip()
+    if not text:
+        return ""
+    return ("[owner] 主人自述的身份与你们之间的故事（按此理解关系，"
+            "自然遵守，不要逐字复述）：\n" + text)
 
 
 def _skill_overlay(cfg) -> str:

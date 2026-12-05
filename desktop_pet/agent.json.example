@@ -38,8 +38,8 @@
     }
   },
   "skills": {
-    "persona": "",
-    "memory": ""
+    "persona": "persona_form",
+    "memory": "memory_default"
   },
   "skus": {
     "<sku 字符串 = assets/* 目录名>": {
@@ -118,7 +118,7 @@
     "enabled": false
   },
   "memory_autowrite": {
-    "enabled": false,
+    "enabled": true,
     "distill_every": 5
   },
   "relation": {
@@ -134,12 +134,11 @@
     "freshness": "noLimit"
   },
   "entertainment": {
-    "enabled": false,
+    "enabled": true,
     "scene": "duo",
     "max_rounds": 3,
     "until_rounds": 8,
     "voice": false,
-    "backchannel": true,
     "gap_ms": 200,
     "timeout_ms": 15000,
     "avg_audio_seconds": 6,

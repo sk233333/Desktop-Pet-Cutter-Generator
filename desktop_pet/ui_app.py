@@ -330,6 +330,18 @@ QPushButton#trashClear { color: #d9534a; border: 2px solid #f6d3cf; background: 
 QPushButton#trashClear:hover { background: #fdecea; border-color: #eaada7; }
 QLabel#spaceTitle { font-size: 22px; font-weight: 800; color: #3e4a5c; }
 QLabel#spaceSub { color: #8d99a8; }
+QWidget#petPurgeDlg { background: #ffffff; }
+QLabel#purgeWarn {
+    color: #d9534a; background: #fff7f6; border: 1px solid #f6d3cf;
+    border-radius: 10px; padding: 8px 10px;
+}
+QLabel#purgeName { color: #3e4a5c; font-weight: 700; }
+QLabel#purgeSub { color: #8d99a8; font-size: 11px; }
+QPushButton#purgeGo {
+    color: #ffffff; background: #e05252; border: 2px solid #cf4444;
+    padding: 6px 20px; border-radius: 14px; font-weight: 800;
+}
+QPushButton#purgeGo:hover { background: #d94848; }
 """
 
 # 卡通插画底：奶油天空 + 云朵/山丘 + 马卡龙色斑 + 断点圆环 + 小星星爪印
@@ -446,6 +458,15 @@ def _rail_icon(kind: str, color: str, size: int = 48) -> QIcon:
         p.drawLine(QPointF(35, 20), QPointF(35, 41))
         p.drawLine(QPointF(13, 41), QPointF(35, 41))
         p.drawRect(QRectF(21, 31, 7, 10))
+    elif kind == "trash":
+        # 红色垃圾桶：桶盖 + 提手 + 桶身 + 两道竖线，代表「永久删除」
+        p.drawLine(QPointF(9, 15), QPointF(39, 15))
+        p.drawLine(QPointF(20, 10), QPointF(28, 10))
+        p.drawLine(QPointF(12, 15), QPointF(14, 41))
+        p.drawLine(QPointF(36, 15), QPointF(34, 41))
+        p.drawLine(QPointF(14, 41), QPointF(34, 41))
+        p.drawLine(QPointF(20, 22), QPointF(21, 35))
+        p.drawLine(QPointF(28, 22), QPointF(27, 35))
     p.end()
     icon = QIcon(pm)
     # 禁用态自动变淡，和按钮的其他灰态一致
@@ -1644,12 +1665,30 @@ class AIPanelDialog(QDialog):
         self.owner._open_meeting_room()
 
     def _open_skills(self):
-        SkillsDialog(self).exec()
-        self._refresh_status()
+        self._show_child_dialog("_skills_dlg", SkillsDialog)
 
     def _open_routing(self):
-        RoutingDialog(self).exec()
-        self._refresh_status()
+        self._show_child_dialog("_routing_dlg", RoutingDialog)
+
+    def _show_child_dialog(self, attr: str, factory):
+        """非模态打开 skill / 路由窗，主窗口 X 与 Ctrl+Q 始终可用。
+
+        ``exec()`` 是应用级模态：只要这个窗没关，launch.py 主窗口的关闭按钮
+        就点不动，程序只能靠杀进程退出。
+        """
+        old = getattr(self, attr, None)
+        if old is not None and old.isVisible():
+            old.raise_()
+            old.activateWindow()
+            return
+        dlg = factory(self)
+        setattr(self, attr, dlg)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.destroyed.connect(lambda *_: setattr(self, attr, None))
+        dlg.finished.connect(lambda _r: self._refresh_status())
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def closeEvent(self, event):
         worker = self._worker
@@ -1781,7 +1820,8 @@ class SkillsDialog(QDialog):
         lay.setContentsMargins(18, 18, 18, 18)
         lay.setSpacing(10)
         hint = QLabel("skill 是声明式 JSON，只影响 prompt 与蒸馏节奏；"
-                      "不执行任何代码。留空 = 内置默认。")
+                      "不执行任何代码。默认人设 persona_form、"
+                      "记忆 memory_default；选「不启用 / 默认」可关闭。")
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
@@ -4380,6 +4420,109 @@ class PersonaDialog(QDialog):
                 self.ed_story.toPlainText().strip())
 
 
+class PetPurgeDialog(QDialog):
+    """永久删除桌宠：勾选 + 二次确认；素材 / 人设 / 记忆一起清除，无法找回。"""
+
+    THUMB = 72
+
+    def __init__(self, owner, pets):
+        super().__init__(owner)
+        self.owner = owner
+        self.setObjectName("petPurgeDlg")
+        self.setWindowTitle("永久删除桌宠")
+        self.setStyleSheet(SPACE_QSS)
+        self.setMinimumWidth(540)
+        self._rows: list[tuple[QCheckBox, Path, dict]] = []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(12)
+        title = QLabel("永久删除桌宠")
+        title.setObjectName("spaceTitle")
+        lay.addWidget(title)
+        warn = QLabel("勾选界面上有问题的桌宠；删除后素材、人设与记忆都会清除，无法找回。")
+        warn.setObjectName("purgeWarn")
+        warn.setWordWrap(True)
+        lay.addWidget(warn)
+
+        box = QScrollArea()
+        box.setWidgetResizable(True)
+        box.setFrameShape(QFrame.Shape.NoFrame)
+        box.setMinimumHeight(min(360, 84 * max(1, len(pets))))
+        inner = QWidget()
+        grid = QVBoxLayout(inner)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(8)
+        for out_dir, item, png in pets:
+            grid.addLayout(self._row(out_dir, item, png))
+        grid.addStretch(1)
+        box.setWidget(inner)
+        lay.addWidget(box, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        btns.addWidget(cancel)
+        self.btn_go = QPushButton("永久删除")
+        self.btn_go.setObjectName("purgeGo")
+        self.btn_go.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_go.clicked.connect(self._confirm)
+        btns.addWidget(self.btn_go)
+        lay.addLayout(btns)
+
+    def _row(self, out_dir, item, png):
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        ck = QCheckBox()
+        row.addWidget(ck)
+        thumb = QLabel()
+        thumb.setFixedSize(self.THUMB, self.THUMB)
+        thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pm = QPixmap(str(png)) if png else QPixmap()
+        if not pm.isNull():
+            thumb.setPixmap(pm.scaled(
+                self.THUMB, self.THUMB,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation))
+        row.addWidget(thumb)
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        name = QLabel(str(item.get("label") or item.get("stem") or ""))
+        name.setObjectName("purgeName")
+        sub = QLabel(f"{out_dir.name} / {item.get('stem')}")
+        sub.setObjectName("purgeSub")
+        text.addWidget(name)
+        text.addWidget(sub)
+        row.addLayout(text, 1)
+        self._rows.append((ck, out_dir, item))
+        return row
+
+    def picked(self):
+        return [(d, it) for ck, d, it in self._rows if ck.isChecked()]
+
+    def _confirm(self):
+        picked = self.picked()
+        if not picked:
+            QMessageBox.information(self, "永久删除桌宠", "请先勾选要删除的桌宠。")
+            return
+        names = "、".join(str(it.get("label") or it.get("stem"))
+                          for _d, it in picked[:6])
+        if len(picked) > 6:
+            names += f" 等 {len(picked)} 只"
+        ok = QMessageBox.warning(
+            self, "确认永久删除",
+            f"确定永久删除 {names} 吗？\n\n删除后无法找回。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if ok != QMessageBox.StandardButton.Yes:
+            return
+        done = self.owner._purge_pets(picked)
+        self.accept()
+        if hasattr(self.owner, "_log"):
+            self.owner._log(f"[删除] 已永久删除 {done} 只桌宠")
+
+
 # ------------------------------------------------------------------
 # 主窗口
 # ------------------------------------------------------------------
@@ -5386,6 +5529,11 @@ class LaunchUI(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
+        # 退出优先级最高：工具窗 / 弹窗开着时也能用 Ctrl+Q 关掉整个 launch.py
+        self._quit_shortcut = QShortcut(QKeySequence("Ctrl+Q"), self)
+        self._quit_shortcut.setContext(
+            Qt.ShortcutContext.ApplicationShortcut)
+        self._quit_shortcut.activated.connect(self.close)
         # 多只桌宠共用一个 pack：一个定时器驱动全部，并两两做碰撞分离。
         # 之前这里是各开各的窗口，两只桌宠会直接互相穿透。
         self._pack: PetPack | None = None
@@ -5859,6 +6007,10 @@ class LaunchUI(QWidget):
         self.btn_space.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_space.clicked.connect(self.open_pet_space)
 
+        self.btn_purge = QPushButton("永久删除桌宠")
+        self.btn_purge.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_purge.clicked.connect(self.open_purge_pets)
+
         g_log = QGroupBox("日志")
         g_log.setMinimumHeight(70)
         g_log.setMaximumHeight(130)
@@ -5894,7 +6046,7 @@ class LaunchUI(QWidget):
         self.rail = QFrame()
         self.rail.setObjectName("sideRail")
         self.rail.setFixedWidth(68)
-        self.rail.setFixedHeight(6 * 48 + 5 * 12 + 2 * 14 + 4)
+        self.rail.setFixedHeight(7 * 48 + 6 * 12 + 2 * 14 + 4)
         self.rail.setStyleSheet(PANEL_QSS)
         rl = QVBoxLayout(self.rail)
         rl.setContentsMargins(9, 14, 9, 14)
@@ -5911,7 +6063,9 @@ class LaunchUI(QWidget):
                 (self.btn_build, "save", "#2f9c88",
                  "保存素材并启动桌宠（PNG / WebP / manifest）"),
                 (self.btn_space, "house", "#c9854f",
-                 "桌宠空间：查看已生成的桌宠，召唤 / 人设 / 删除 / 回收箱")):
+                 "桌宠空间：查看已生成的桌宠，召唤 / 人设 / 删除 / 回收箱"),
+                (self.btn_purge, "trash", "#e05252",
+                 "永久删除桌宠：删除界面上有问题的桌宠，无法找回")):
             btn.setText("")
             btn.setObjectName("railBtn")
             btn.setIcon(_rail_icon(kind, color))
@@ -6431,6 +6585,15 @@ class LaunchUI(QWidget):
         win.raise_()
         win.activateWindow()
 
+    def open_purge_pets(self):
+        """红色垃圾桶：勾选并永久删除桌宠（素材 / 人设 / 记忆一并清除）。"""
+        pets = self._scan_saved_pets()
+        if not pets:
+            QMessageBox.information(self, "永久删除桌宠", "还没有保存的桌宠。")
+            return
+        PetPurgeDialog(self, pets).exec()
+        self._refresh_space()
+
     def _pet_visible(self, win) -> bool:
         try:
             return bool(win.isVisible())
@@ -6929,6 +7092,62 @@ class LaunchUI(QWidget):
                 self._log(f"[错误] {name} 移入回收箱失败：{exc}")
         self._refresh_space()
         return moved
+
+    def _purge_pets(self, pairs) -> int:
+        """永久删除若干只桌宠：素材文件 + manifest 条目 + 该形象的用户数据。"""
+        done = 0
+        for out_dir, item in pairs:
+            name = str(item.get("stem") or "")
+            if not name:
+                continue
+            try:
+                self._close_pet(out_dir / f"{name}.png")
+                srcs = [out_dir / f"{name}.png", out_dir / f"{name}.webp",
+                        out_dir / f"{name}_preview.png"]
+                srcs += list(out_dir.glob(f"{name}_eyes*.png"))
+                for p in srcs:
+                    try:
+                        p.unlink()
+                    except FileNotFoundError:
+                        pass
+                self._remove_manifest_item(out_dir, name)
+                self._purge_pet_data(out_dir.name, name)
+                done += 1
+            except OSError as exc:
+                self._log(f"[错误] {name} 永久删除失败：{exc}")
+        self._refresh_space()
+        return done
+
+    def _purge_pet_data(self, sku: str, stem: str):
+        """连同人设 / 故事 / 关系 / 聊天记录 / 每只记忆一起删；删不掉就略过。"""
+        try:
+            from .chat_history_store import history_path
+            from .memory_store import memory_path, pet_key
+            from .memory_writer import clear_episodes
+            from .persona_card import persona_path
+            from .persona_lore import lore_path
+            from .relation_store import relation_path
+        except ImportError:
+            from chat_history_store import history_path
+            from memory_store import memory_path, pet_key
+            from memory_writer import clear_episodes
+            from persona_card import persona_path
+            from persona_lore import lore_path
+            from relation_store import relation_path
+        key = pet_key(sku, stem)
+        for p in (persona_path(sku, None, stem), lore_path(sku, stem),
+                  relation_path(sku, stem), history_path(key),
+                  memory_path(key)):
+            if not p:
+                continue
+            try:
+                Path(p).unlink()
+            except OSError:
+                pass
+        try:
+            clear_episodes(sku, stem)
+        except Exception:              # noqa: BLE001 —— 清不掉不影响主流程
+            pass
 
     def _move_to_trash(self, out_dir: Path, item: dict):
         """把素材文件挪进 assets/.trash/，并写一份能还原的 meta.json。"""
@@ -7985,7 +8204,7 @@ class LaunchUI(QWidget):
         self._show_tool_dialog(MeetingRoomDialog(self, expert=True))
 
     def _open_entertainment_room(self):
-        """娱乐讨论（语音）：1/2/3/6/12 席 5 个场景，默认关。"""
+        """娱乐讨论（语音）：1/2/3/6/12 席 5 个场景，默认开、与桌宠空间同步。"""
         try:
             from .entertainment_room_ui import EntertainmentRoomDialog
         except ImportError:

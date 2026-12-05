@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -46,6 +47,9 @@ ACTS = ("conflict", "jeer", "support", "interrupt", "neutral")
 MAX_TOPIC = 80
 MAX_SLOTS = 5000
 MAX_DETAIL = 80
+MAX_SAY = 200
+# episodes 的 load-modify-save 会被背景蒸馏与散会摘要同时写；同一进程内串行。
+_WRITE_LOCK = threading.RLock()
 RECALL_DETAILS = 3
 MIN_EVENT_SIM = 0.05
 GHOST_MIN_SIM = 0.20
@@ -840,8 +844,9 @@ def append_turn(meeting_id, t, speaker, target="", act="neutral",
     """每轮 0 调用的结构化槽位；返回该会议累计条数（失败 -1）。
 
     ``#t`` 是唯一键：``.hot.raw`` 与 ``.raw.id`` 写同一个值，回查用
-    ``(meeting, #t)``，不另建映射表。``detail`` 只在 ``act != neutral``
-    时落 ``.raw``，截断到主干；寒暄轮不写。
+    ``(meeting, #t)``，不另建映射表。``detail`` 截断后作为 ``say`` 留在热
+    槽位（供给蒸馏），但只有 ``act != neutral`` 时才额外落 ``.raw``；
+    寒暄轮不写原文事件。
     """
     p = hot_path(meeting_id, root)
     if p is None:
@@ -859,7 +864,8 @@ def append_turn(meeting_id, t, speaker, target="", act="neutral",
                "act": act_value,
                "stance": str(stance or "")[:20],
                "topic": redact(topic, MAX_TOPIC),
-               "raw": str(raw or f"#{turn}")[:20]}
+               "raw": str(raw or f"#{turn}")[:20],
+               "say": redact(detail, MAX_SAY)}
     if not _append_jsonl(p, payload):
         return -1
     if act_value != "neutral":
@@ -905,7 +911,8 @@ def load_slots(meeting_id, root=None) -> list[dict]:
                       else "neutral",
                       "stance": str(item.get("stance") or "")[:20],
                       "topic": str(item.get("topic") or "")[:MAX_TOPIC],
-                      "raw": str(item.get("raw") or "")[:20]})
+                      "raw": str(item.get("raw") or "")[:20],
+                      "say": str(item.get("say") or "")[:MAX_SAY]})
     return slots
 
 
@@ -940,24 +947,54 @@ def _write_cursor(meeting_id, cursor: int, root=None) -> bool:
     return True
 
 
-def views_prompt(slots, allowed) -> str:
-    names = ", ".join(sorted(allowed))
+def _display_name(sku, stem, names=None) -> str:
+    """内部 id → 人设/素材显示名；支持 sku、sku::stem、sku--stem 三种键。"""
+    mapping = names if isinstance(names, dict) else {}
+    for key in (f"{sku}::{stem}", f"{sku}--{stem}", str(sku)):
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:40]
+    return str(sku or "")
+
+
+def views_prompt(slots, allowed, names=None) -> str:
+    """把槽位整理成多视角蒸馏 prompt：带显示名和实际发言 ``say``。
+
+    JSON 键仍用内部 sku（parse_views / 落盘按 sku 定位），但正文和 gist
+    一律用显示名，避免模型只看到 ``custom`` 之类的内部键。
+    """
+    names = names if isinstance(names, dict) else {}
+    listing = []
+    for sku in sorted(allowed):
+        label = _display_name(sku, allowed.get(sku, ""), names)
+        listing.append(f"- {label}（内部 id：{sku}）" if label != sku
+                       else f"- {label}")
     lines = [
         "你是记忆整理器。把下面一场讨论的逐轮槽位，按桌宠各写一句 gist。",
-        "硬规则：每行标明谁说的；只有本人的行带名字；提案在被接受前不算决定；"
-        "Never invented。",
-        "只输出一个 JSON 对象，键只能是下面这些桌宠名，值是 "
+        "硬规则：gist 用上面列出的显示名，不要写内部 id；每行标明谁说的；"
+        "提案在被接受前不算决定；Never invented。",
+        "只输出一个 JSON 对象，键只能是下面这些内部 id，值是 "
         '{"topic": "话题", "gist": "一句话事实"}；没有可记的就输出 {}。',
         "不要写好感度 / 心数 / 关系格子；gist 最多 80 字。",
-        f"桌宠：{names}",
+        "桌宠：",
+        *listing,
         "槽位：",
     ]
     for slot in slots or []:
-        lines.append(
-            f"#{slot.get('t')} {slot.get('speaker')}->"
-            f"{slot.get('target') or 'owner'} act:{slot.get('act')} "
-            f"stance:{slot.get('stance') or '-'} "
-            f"topic:{slot.get('topic') or '-'} raw:{slot.get('raw') or '-'}")
+        sku = str(slot.get("speaker") or "")
+        target = str(slot.get("target") or "")
+        who = _display_name(sku, allowed.get(sku, ""), names)
+        to = (_display_name(target, allowed.get(target, ""), names)
+              if target else "主人")
+        line = (f"#{slot.get('t')} {who}->{to} act:{slot.get('act')} "
+                f"stance:{slot.get('stance') or '-'} "
+                f"topic:{slot.get('topic') or '-'}")
+        say = str(slot.get("say") or "").strip()
+        if say:
+            line += f" say:{say}"
+        else:
+            line += f" raw:{slot.get('raw') or '-'}"
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -1001,8 +1038,13 @@ def _agent_pairs(agents):
 
 
 def distill_meeting(meeting_id, agents, provider, need: int = DEFAULT_DISTILL_EVERY,
-                    force: bool = False, root=None, now=None) -> dict[str, int]:
-    """累计 N 条新槽位后一次调用；按 sku 各写一份 gist。失败不改游标。"""
+                    force: bool = False, root=None, now=None,
+                    names=None) -> dict[str, int]:
+    """累计 N 条新槽位后一次调用；按 sku 各写一份 gist。失败不改游标。
+
+    ``names`` 是 ``{sku / sku::stem: 显示名}``，只影响 prompt 用词，
+    落盘仍按 sku 定位。``force`` 用于散会时把剩余槽位补蒸馏一次。
+    """
     pairs = _agent_pairs(agents)
     if not pairs or provider is None:
         return {}
@@ -1017,7 +1059,7 @@ def distill_meeting(meeting_id, agents, provider, need: int = DEFAULT_DISTILL_EV
         return {}
     allowed = dict(pairs)
     try:
-        text = provider(views_prompt(pending, allowed))
+        text = provider(views_prompt(pending, allowed, names))
         views = parse_views(text, allowed)
     except Exception:              # noqa: BLE001 —— 抽取失败不中断对话
         return {}
@@ -1025,15 +1067,85 @@ def distill_meeting(meeting_id, agents, provider, need: int = DEFAULT_DISTILL_EV
     for sku, view in views.items():
         epoch = bump_epoch(sku, allowed[sku], root)
         entry = {"text": view["gist"], "topic": view.get("topic") or "",
+                 "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                  "key": f"meeting:{meeting_id}"[:40],
                  "meeting": str(meeting_id), "epoch": epoch,
                  "source": "observed", "importance": 3}
-        entries = load_episodes(sku, allowed[sku], "meeting", "", root)
-        save_episodes(sku, allowed[sku], "meeting", "",
-                      merge_entries(entries, [entry]), root)
+        with _WRITE_LOCK:
+            entries = load_episodes(sku, allowed[sku], "meeting", "", root)
+            save_episodes(sku, allowed[sku], "meeting", "",
+                          merge_entries(entries, [entry]), root)
         written[sku] = 1
     if written:
         _write_cursor(meeting_id, len(slots), root)
+    return written
+
+
+def _clip(text, limit: int) -> str:
+    value = str(text or "").strip().replace("\n", " ")
+    return value[:limit]
+
+
+def write_meeting_digest(meeting_id, agents, topic="", names=None,
+                         root=None, slots=None) -> dict[str, int]:
+    """散会兜底：不调模型，按参与者与本人实际发言写一条会议摘要。
+
+    这是「对会议的基本认识」：即使一场短会不足 N 条、从未触发 LLM
+    蒸馏，每只参会桌宠也会得到一条含对方名字和发言的 meeting episode。
+    条目 ``epoch`` 取当前纪元，下一次蒸馏推进纪元后自然从 exact 退回
+    fuzzy，属于刻意设计的淡化路径，而不是被删掉。
+    """
+    pairs = _agent_pairs(agents)
+    if not pairs:
+        return {}
+    mapping = dict(names) if isinstance(names, dict) else {}
+    for item in agents:
+        if not isinstance(item, dict):
+            continue
+        sku = str(item.get("sku") or "")
+        stem = str(item.get("stem") or "")
+        label = str(item.get("name") or "").strip()
+        if sku and label:
+            mapping.setdefault(sku, label)
+            mapping.setdefault(f"{sku}::{stem}", label)
+    names = mapping
+    slots = load_slots(meeting_id, root) if slots is None else slots
+    labels = {pair: _display_name(pair[0], pair[1], names) for pair in pairs}
+    spoken: dict[str, list[str]] = {}
+    for slot in slots or []:
+        say = _clip(slot.get("say"), MAX_SAY)
+        if say:
+            spoken.setdefault(str(slot.get("speaker") or ""), []).append(say)
+    if not spoken:
+        return {}
+    topic = redact(topic, 60)
+    written: dict[str, int] = {}
+    for pair in pairs:
+        sku, stem = pair
+        others = [labels[p] for p in pairs if p != pair]
+        text = (f"和{'、'.join(others) or '主人'}讨论了「{topic}」"
+                if topic else f"和{'、'.join(others) or '主人'}聊了一次")
+        own = spoken.get(sku) or []
+        if own:
+            text += f"；我说「{_clip(own[0], 40)}」"
+        for other in pairs:
+            if other == pair:
+                continue
+            lines = spoken.get(other[0]) or []
+            if lines:
+                text += f"；{labels[other]}说「{_clip(lines[0], 40)}」"
+                break
+        epoch = bump_epoch(sku, stem, root)
+        entry = {"text": text[:MAX_TEXT], "topic": topic,
+                 "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                 "key": f"digest:{meeting_id}"[:40],
+                 "meeting": str(meeting_id), "epoch": epoch,
+                 "source": "observed", "importance": 3}
+        with _WRITE_LOCK:
+            entries = load_episodes(sku, stem, "meeting", "", root)
+            save_episodes(sku, stem, "meeting", "",
+                          merge_entries(entries, [entry]), root)
+        written[sku] = 1
     return written
 
 

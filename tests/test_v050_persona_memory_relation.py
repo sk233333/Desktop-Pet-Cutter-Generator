@@ -309,6 +309,44 @@ def test_mutual_zero_and_conflict_signal():
     assert rs.conflict_signal("我同意") is False
 
 
+def test_impression_and_peer_line_use_real_name():
+    data = {"hearts": {"b::y": 3}, "affinity": {}, "familiarity": {}}
+    assert rs.impression_of(data, "b::y") == ""
+    assert rs.set_impression(data, "b::y", "  聊得\t不错\n  ") is True
+    assert rs.impression_of(data, "b::y") == "聊得 不错"
+    # 重复写入同一句不刷新
+    assert rs.set_impression(data, "b::y", "聊得 不错") is False
+    rs.set_impression(data, "b::y", "坏" * 200)
+    assert len(rs.impression_of(data, "b::y")) == rs.MAX_IMPRESSION
+    rs.set_impression(data, "b::y", "上次顶过嘴；对方说「就这」。")
+    line = rs.peer_line(data, "b::y", name="白厄")
+    assert "[peer] 对白厄：3 心" in line
+    assert "[tone]" in line
+    assert "[impression] 对白厄的现有印象：" in line
+    assert "上次顶过嘴" in line
+    assert "b::y" not in line
+
+
+def test_relation_section_resolves_label_and_impression(tmp_path, monkeypatch):
+    cfg = {"relation": {"enabled": True}}
+    rel_root = tmp_path / "relations"
+    data = {"spec": rs.SPEC, "sku": "a", "stem": "x",
+            "hearts": {"owner": 2, "b::y": 4},
+            "impressions": {"owner": "主人", "b::y": "上次顶过嘴。"}}
+    _dump(rel_root / "a__x.json", data)
+    monkeypatch.setattr(
+        pctx, "pet_label",
+        lambda sku, stem="", root=None: "白厄" if (sku, stem) == ("b", "y") else "")
+    block = pctx.relation_section(cfg, "a", "x", target="b::y", root=rel_root)
+    assert "[relation] hearts: 4 target: 白厄" in block
+    assert "b::y" not in block
+    assert "[impression] 对白厄的现有印象：上次顶过嘴。" in block
+    # owner 行保持旧格式，不追加桌宠印象
+    owner = pctx.relation_section(cfg, "a", "x", target="owner", root=rel_root)
+    assert owner.startswith("[relation] hearts: 2 target: owner")
+    assert "[impression]" not in owner
+
+
 # ---------- P2 记忆写回 ----------
 
 def _provider(payload):
@@ -483,6 +521,46 @@ def test_distill_failure_keeps_cursor(tmp_path):
         "补写成功"
 
 
+def test_slots_keep_say_and_prompt_uses_display_names(tmp_path):
+    mid = "m-say"
+    mw.append_turn(mid, 1, "custom", "b", "neutral", "", "天气", "#1",
+                   root=tmp_path, detail="我觉得今天会下雨")
+    slot = mw.load_slots(mid, tmp_path)[0]
+    assert slot["say"] == "我觉得今天会下雨"
+    prompt = mw.views_prompt(
+        [slot], {"custom": "x", "b": "y"},
+        names={"custom": "薇塔", "b": "泡泡"})
+    assert "薇塔->泡泡" in prompt
+    assert "say:我觉得今天会下雨" in prompt
+    assert "custom::x" not in prompt and "custom--x" not in prompt
+
+
+def test_short_meeting_digest_has_names_and_own_lines(tmp_path):
+    mid = "m-short"
+    mw.append_turn(mid, 1, "a", "b", "neutral", "", "天气", "#1",
+                   root=tmp_path, detail="我觉得今天会下雨")
+    mw.append_turn(mid, 2, "b", "a", "neutral", "", "天气", "#2",
+                   root=tmp_path, detail="我带了伞")
+    agents = [{"sku": "a", "stem": "x", "name": "薇塔"},
+              {"sku": "b", "stem": "y", "name": "泡泡"}]
+    names = {"a": "薇塔", "a::x": "薇塔", "b": "泡泡", "b::y": "泡泡"}
+    written = mw.write_meeting_digest(mid, agents, topic="天气",
+                                      names=names, root=tmp_path)
+    assert written == {"a": 1, "b": 1}
+    a = mw.load_episodes("a", "x", "meeting", "", tmp_path)
+    b = mw.load_episodes("b", "y", "meeting", "", tmp_path)
+    assert "泡泡" in a[0]["text"] and "我带了伞" in a[0]["text"]
+    assert "薇塔" in b[0]["text"] and "我带了伞" in b[0]["text"]
+    assert "custom" not in a[0]["text"]
+    assert mw.tier_of_entry(a[0], "a", "x", tmp_path) == "exact"
+    # 之后每次蒸馏推进纪元：旧摘要自然退回 fuzzy，而不是被删掉。
+    mw.bump_epoch("a", "x", tmp_path)
+    assert mw.tier_of_entry(a[0], "a", "x", tmp_path) == "fuzzy"
+    # 没有实际发言时不编造会议记忆
+    assert mw.write_meeting_digest("m-empty", agents, topic="空闲",
+                                   root=tmp_path) == {}
+
+
 # ---------- P3 tier 与 [recall] ----------
 
 def test_tier_exact_then_fuzzy(tmp_path):
@@ -639,3 +717,33 @@ def test_persona_story_roundtrip_and_prompt(tmp_path):
     cc.write_pet_persona("demo", "idle", "团子", "话少、慢半拍", path=path)
     entry = cc.resolve_persona(cc.load_agent_config(path), "demo", "idle")
     assert "story" not in entry
+
+
+# ---------- P5 对主人：身份 / 共同故事 ----------
+
+def test_owner_identity_roundtrip_and_block(tmp_path):
+    raw = _card()
+    raw["owner_identity"] = ("我是这只桌宠的主人小满，住在旧书店楼上。\n"
+                             "约定：吵架后先递一杯温水。")
+    card = pc.normalize_persona(raw, "demo", "idle")
+    assert card and "小满" in card["owner_identity"]
+    assert "\n" in card["owner_identity"]
+    path = _dump(tmp_path / "demo__idle.json", card)
+    block = pc.owner_block("demo", path=str(path), stem="idle")
+    assert block.startswith("[owner]")
+    assert "小满" in block and "温水" in block
+
+
+def test_owner_identity_missing_is_empty_block(tmp_path):
+    path = _dump(tmp_path / "demo__idle.json", _card())
+    assert pc.owner_block("demo", path=str(path), stem="idle") == ""
+
+
+def test_owner_identity_truncates_and_keeps_whitelist():
+    raw = _card()
+    raw["owner_identity"] = "我" * (pc.MAX_OWNER_IDENTITY + 80)
+    card = pc.normalize_persona(raw, "demo", "idle")
+    assert len(card["owner_identity"]) == pc.MAX_OWNER_IDENTITY
+    # owner_identity 不绕过封闭白名单：未知字段仍整卡作废
+    raw["bogus"] = 1
+    assert pc.normalize_persona(raw, "demo", "idle") is None

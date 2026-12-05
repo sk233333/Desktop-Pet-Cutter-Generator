@@ -149,6 +149,51 @@ def test_keyring_status_never_returns_secret(fake_ring):
     assert "sk-status" not in json.dumps(st, ensure_ascii=False)
 
 
+def test_pet_key_file_wins_over_shared_keyring_slot(tmp_path, fake_ring,
+                                                    monkeypatch):
+    """桌宠专属 key_file 不能被全局钥匙串槽位盖掉（否则绑定后一直 401）。"""
+    import chat_provider as cp
+
+    fake_ring.store[("desktop_pet", "V051_KEY")] = "sk-global"
+    key = tmp_path / "pet.key"
+    key.write_text("sk-pet", encoding="utf-8")
+    os.chmod(key, 0o600)
+    seen = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {"choices": [{"message": {"content": "ok"}}]}).encode("utf-8")
+
+    def fake(req, timeout):
+        seen["auth"] = req.get_header("Authorization")
+        return _Resp()
+
+    monkeypatch.setattr(cp.urllib.request, "urlopen", fake)
+    cfg = {
+        "chat": {"enabled": True, "base_url": "https://global.invalid/v1",
+                 "model": "m0", "key_env": "V051_KEY", "keyring": True,
+                 "timeout_ms": 1000},
+        "provider": "p0",
+        "profiles": {"p0": {"surface": "openai_chat", "stream": "none",
+                            "auth": "bearer"}},
+        "skus": {"custom": {"pets": {"stem1": {"chat": {
+            "base_url": "https://pet.invalid/v1", "model": "m1",
+            "key_env": "V051_KEY", "key_file": str(key)}}}}},
+    }
+    out = "".join(cp.stream_chat(
+        cfg, "s", [{"role": "user", "content": "hi"}],
+        sku="custom", stem="stem1"))
+    assert out == "ok"
+    assert seen["auth"] == "Bearer sk-pet"
+
+
 def test_ui_wires_keyring_write_delete_migrate():
     src = (ROOT / "desktop_pet" / "ui_app.py").read_text(encoding="utf-8")
     assert "同时写入系统钥匙串" in src

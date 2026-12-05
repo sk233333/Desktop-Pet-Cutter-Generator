@@ -3,7 +3,8 @@
 """人设 / 记忆 skill：声明式 JSON，可安装、可替换，零可执行代码。
 
 存放：``<config>/skills/<kind>/<name>.json``（0600）。``agent.json`` 的
-``skills.persona`` / ``skills.memory`` 选择要用的 skill；留空 = 内置默认。
+``skills.persona`` / ``skills.memory`` 选择要用的 skill；缺省时默认选中
+``persona_form`` / ``memory_default``，显式空串 = 关闭。
 
 本模块只读 / 写本机 JSON：不 ``exec``、不 ``eval``、不加载任意 Python，
 避免把配置目录变成代码执行面。零 Qt、零网络。

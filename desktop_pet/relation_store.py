@@ -32,6 +32,7 @@ MIN_AFFINITY = 0
 MAX_EVENT_DELTA = 50
 MAX_TARGETS = 32
 MAX_KNOWN = 64
+MAX_IMPRESSION = 80
 SKU_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 WARN_DEDUP: set[str] = set()
 
@@ -109,6 +110,7 @@ def _default(sku, stem="") -> dict:
         "cooldown": {},
         "sources": {},
         "last_event_at": {},
+        "impressions": {},
         "updated_at": "",
         "source": "code",
     }
@@ -166,6 +168,12 @@ def _normalize(raw, sku, stem="") -> dict:
         for key, value in list(last_event.items())[:MAX_TARGETS]:
             if isinstance(value, str) and value:
                 data["last_event_at"][str(key)[:80]] = value[:40]
+    impressions = raw.get("impressions")
+    if isinstance(impressions, dict):
+        for key, value in list(impressions.items())[:MAX_TARGETS]:
+            text = re.sub(r"\s+", " ", str(value or "")).strip()
+            if key and text:
+                data["impressions"][str(key)[:80]] = text[:MAX_IMPRESSION]
     sources = raw.get("sources")
     if isinstance(sources, dict):
         for key, value in list(sources.items())[:MAX_TARGETS]:
@@ -247,11 +255,54 @@ def source_of(data, target=OWNER) -> str:
                data.get("source") or "code")
 
 
-def relation_line(data, target=OWNER) -> str:
-    """每次请求只注入一行纯值；没有关系数据时返回空串。"""
+def relation_line(data, target=OWNER, label="") -> str:
+    """每次请求只注入一行纯值；没有关系数据时返回空串。
+
+    ``label`` 是桌宠空间里的真实名字；缺省保留内部键（owner 兼容旧断言）。
+    """
     if not isinstance(data, dict) or not data.get("hearts"):
         return ""
-    return f"[relation] hearts: {hearts_of(data, target)} target: {target}"
+    shown = str(label or "").strip() or str(target)
+    return f"[relation] hearts: {hearts_of(data, target)} target: {shown}"
+
+
+def impression_of(data, target=OWNER) -> str:
+    """我眼里 target 的既有印象（一段短句）；没有就返回空串。"""
+    value = (data.get("impressions") or {}).get(str(target)) \
+        if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def set_impression(data, target, text) -> bool:
+    """写入 / 覆盖对 target 的印象；返回是否真的变化。"""
+    if not isinstance(data, dict):
+        return False
+    key = str(target or "").strip()[:80]
+    value = re.sub(r"\s+", " ", str(text or "")).strip()[:MAX_IMPRESSION]
+    if not key or not value:
+        return False
+    block = data.setdefault("impressions", {})
+    if not isinstance(block, dict):
+        block = data["impressions"] = {}
+    if block.get(key) == value:
+        return False
+    block[key] = value
+    return True
+
+
+def peer_line(data, target=OWNER, name="") -> str:
+    """下次见面要用的对方档案：心数 + 口吻 + 印象（不调模型）。"""
+    if not isinstance(data, dict):
+        return ""
+    shown = str(name or "").strip() or str(target)
+    lines = [f"[peer] 对{shown}：{hearts_of(data, target)} 心"]
+    tone = tone_block(hearts_of(data, target))
+    if tone:
+        lines.append(tone)
+    impression = impression_of(data, target)
+    if impression:
+        lines.append(f"[impression] 对{shown}的现有印象：{impression}")
+    return "\n".join(lines)
 
 
 def tone_block(hearts) -> str:

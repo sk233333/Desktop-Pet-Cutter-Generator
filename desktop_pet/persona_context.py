@@ -14,14 +14,18 @@ try:
     from .persona_card import persona_v5_enabled
     from .persona_lore import known_segments, load_lore, lore_block
     from .relation_store import (both_zero, ensure_relations, hearts_of,
-                                 load_relations, relation_enabled,
-                                 relation_line, target_key, tone_block)
+                                 impression_of, load_relations,
+                                 relation_enabled, relation_line, target_key,
+                                 tone_block)
+    from .user_data import pet_label
 except ImportError:  # 平铺 sys.path
     from persona_card import persona_v5_enabled
     from persona_lore import known_segments, load_lore, lore_block
     from relation_store import (both_zero, ensure_relations, hearts_of,
-                                load_relations, relation_enabled,
-                                relation_line, target_key, tone_block)
+                                impression_of, load_relations,
+                                relation_enabled, relation_line, target_key,
+                                tone_block)
+    from user_data import pet_label
 
 
 def _skill_suppress_lore(cfg) -> bool:
@@ -45,13 +49,21 @@ def relation_section(cfg, sku, stem="", target="owner", peers=(),
     if not relation_enabled(cfg):
         return ""
     data = ensure_relations(sku, stem, peers, root)
-    line = relation_line(data, target)
+    label = ""
+    if str(target) != "owner" and "::" in str(target):
+        peer_sku, peer_stem = str(target).split("::", 1)
+        label = pet_label(peer_sku, peer_stem)
+    line = relation_line(data, target, label=label)
     if not line:
         return ""
     if persona_v5_enabled(cfg):
         tone = tone_block(hearts_of(data, target))
         if tone:
             line = f"{line}\n{tone}"
+    impression = impression_of(data, target)
+    if impression and str(target) != "owner":
+        shown = label or str(target)
+        line = f"{line}\n[impression] 对{shown}的现有印象：{impression}"
     return line
 
 
