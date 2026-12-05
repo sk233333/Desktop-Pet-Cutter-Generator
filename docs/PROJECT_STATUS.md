@@ -4,8 +4,9 @@ project: Desktop-Pet-Cutter-Generator
 generated_at: 2026-12-05
 source_of_truth: code + tests, not roadmap
 status_enum: [released_reviewed, local_unreviewed, open_tier1, waiting_conditions, waiting_authorization, wont_fix]
-branch_state: committed_tagged_pushed
+branch_state: committed_local_unpushed
 review_state: released_v0_5_0
+local_head: c506450      # 领先 origin/main b08954c 共 8 个 commit，未推送；推送需用户显式授权
 baseline:
   scope: release_v0_5_0
   scope_note: "v0.5.0 功能提交 5a79e7c；文档回执提交 a838e88 并打 annotated 标签 v0.5.0。状态真源以 main 最新 docs 提交为准（前一批 fa62633，本批见 git log -1），不以 v0.5.0 tag 为准；按 tag clone 得到订正前快照。"
@@ -29,17 +30,17 @@ baseline:
 tests:
   source: "QT_QPA_PLATFORM=offscreen python3 -m pytest -q"
   verified_at: 2026-12-05
-  passed: 840            # 当前工作树全量（离屏，含 GUI 用例）
-  gui_passed: 60         # test_pet_window_mouth.py + test_v032_meeting.py + test_v050_gui.py
-  qtfree_env: "真干净 venv /tmp/petvenv2（Python 3.10.12，CI 五包，无 PyQt6；import PyQt6 → ModuleNotFoundError）：MPLBACKEND=Agg 下 768 passed / 7 skipped / 2 failed（6 个 skip 条目、7 个节点）。C-1 未闭合的原因是实有 2 项 failed（test_v032_meeting:776/826），不是证据形态。"
-  fake_pyqt_sim: "PYTHONPATH 空 PyQt6 包：768 passed / 5 skipped / 2 failed / 2 collection errors；仅解释 skip 记账差异，不作为验收证据"
+  passed: 862            # 当前工作树全量（离屏，含 GUI 用例；B4 10 + B5 12）
+  gui_passed: 64         # test_pet_window_mouth.py + test_v032_meeting.py + test_v050_gui.py
+  qtfree_env: "真干净 venv /tmp/petvenv_c1（Python 3.10.12，CI 五包，无 PyQt6；import PyQt6 → ModuleNotFoundError）：MPLBACKEND=Agg 下 830 passed / 9 skipped / 0 failed。9 个 skip 节点：test_pet_window_mouth:17（1）、test_v050_gui:14（1）、test_v032_meeting:469（1）、:535（2）、:559（1）、:583（1）、:776（1）、:827（1）。C-1 已闭合。"
+  fake_pyqt_sim: "v0.5.0 时点 PYTHONPATH 空 PyQt6 包模拟：768 passed / 5 skipped / 2 failed / 2 collection errors；仅解释 skip 记账差异，不作为验收证据"
   skipped_modules: 2     # 干净 venv 下两个模块级 skip：test_pet_window_mouth / test_v050_gui
-  delta_note: "v0.5.0 全量 796；新增 18 项纯逻辑 + 2 项 GUI 测试；保护 7 项零 diff"
-  release_receipt: "5a79e7c: 796 passed（离屏）；GUI 60 passed；干净 venv 768/7/2，C-1 未闭合"
+  delta_note: "v0.5.2 全量 862；B4 印象层 10 项 + B5 skill 12 项；保护 7 项零 diff"
+  release_receipt: "本地未推送 c506450: 862 passed（离屏）；GUI 64 passed；干净 venv /tmp/petvenv_c1 830/9/0，C-1 已闭合"
 counts:
-  unique_features: 71
+  unique_features: 73
   origin_main_reviewed: 41   # 1cfa1d7 已放行范围内
-  local_unreviewed: 30       # 含 UB-15 的 5 条 AUTH 落地项，未审，不计入任何档
+  local_unreviewed: 32       # 含 UB-15 的 5 条 AUTH 落地项与 v0.5.2 B4/B5，未审，不计入任何档
   open_tier1: 0              # TIER1-01 / TIER1-02 均已收口，待用户验收
   waiting_conditions: 5
   waiting_authorization: 0   # AUTH-01~05 已按用户授权落地，转为 local_unreviewed
@@ -71,6 +72,29 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - **scope = release_v0_5_0**：本版已提交、打 `v0.5.0` 标签并推送到 `origin/main`
   （功能提交 `5a79e7c`）。交接细节见 `docs/HANDOFF_V0_5.md`。
 - “默认关”不代表没实现；只代表配置里默认 `false`，避免默认联网/花钱。
+
+---
+
+### v0.5.2 本地回执（2026-12-05，未推送）
+
+- 功能提交：`15e5b09 feat(memory): 增加印象层四档表达、GHOST 档与本地语义去重`、
+  `c506450 feat(skills): 增加可安装可替换的人设与记忆 skill`；文档提交随后独立一批。
+- 测试：`QT_QPA_PLATFORM=offscreen python3 -m pytest -q` → **862 passed**
+  （v0.5.0 基线 796 + 历史批次，本批新增 B4 10 项 / B5 12 项）；
+  GUI 64 passed。真干净 venv `/tmp/petvenv_c1`（Python 3.10.12，CI 五包，
+  无 PyQt6）在 `MPLBACKEND=Agg` 下 **830 passed / 9 skipped / 0 failed**，
+  **C-1 已闭合**（此前的 2 failed 已随节点变为 skip）。
+- 主要新增：
+  - B4 印象层：信任表达四档（`source: code` 查表）、tombstone / GHOST 档、
+    本地归一化同义词 + 字符二元组 Jaccard 去重、episodes 语义召回接入 prompt；
+    模糊档不泄露新人名 / 日期 / 型号，无命中只回标签 + gist。
+  - B5 skill：声明式 JSON（不执行代码）的 `persona` / `memory` skill，
+    可安装、卸载、选择与替换；内置 4 个；`agent.json` 新增 `skills` 白名单键，
+    AI 面板新增「人设 / 记忆 skill…」入口。默认空选择时行为与旧版一致。
+- 未验证：真实模型下的表达效果、真实用户对话的长期记忆质量；只做了离线单测。
+- 保护 7 项（6 个代码文件 + `.github/workflows/tests.yml`）相对 `v0.4.0` 零 diff；
+  `build-exe.yml` / `release-exe.yml` 是后续已授权的 Windows 打包新增，不计入基线；
+  零新 Python 依赖；默认关 / 零网络边界不变。
 
 ---
 
@@ -120,7 +144,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 
 ## 1. 已实现功能（released_reviewed / local_unreviewed）
 
-> 本节共 69 条 FEAT-*：其中 41 条在 `origin/main` 已放行范围，28 条是本地工作树
+> 本节共 73 条 FEAT-*：其中 41 条在 `origin/main` 已放行范围，32 条是本地工作树
 > 未审批次（见 §5 `review_split` 与 §6 批次表）。`local_unreviewed` 不计入任何一档，
 > 等补回执后再判。
 
@@ -205,6 +229,8 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | FEAT-AI-016 | 云办公收件箱：轮询 + action 白名单执行 + 回执（默认全关） | `cfg["cloud"]["inbox"]` | `cloud_inbox.py` | `test_cloud_inbox.py`（12） |
 | FEAT-AI-017 | 运行时多 Agent 多轮讨论（只出文本，不写状态、不写盘；表态识别支持「核对」之后的后置「同意」） | 模块 API | `multi_agent_runtime.py` | `test_multi_agent_runtime.py`（38） |
 | FEAT-AI-018 | 服务端联网搜索开关（`chat.search` 默认关；`{field,value}` / profile / SKU / 单只桌宠 / 会议角色可覆盖；桌宠空间 AI 菜单一键 1-token 探测） | `chat.search` / AI 菜单 | `chat_provider.py`, `chat_contract.py`, `meeting.py`, `ui_app.py` | `test_chat_a1.py` |
+| FEAT-AI-019 | 记忆印象层：信任表达四档（`source: code`）、GHOST 档、语义去重、episodes 语义召回；模糊档不泄露新人名 / 日期 / 型号 | 自动注入 `[recall]` | `memory_writer.py`, `chat_worker.py` | `test_v052_b4_memory_impression.py`（10） |
+| FEAT-AI-020 | 可安装可替换的声明式人设 / 记忆 skill（JSON，不执行代码；内置 4 个；默认空选择时行为不变） | AI 面板「人设 / 记忆 skill…」 | `skills.py`, `persona_card.py`, `persona_context.py`, `chat_contract.py`, `ui_app.py` | `test_v052_b5_skills.py`（12） |
 
 ### 1.5 MCP / Trae
 
@@ -265,7 +291,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 > TIER1-02（多模型路由完整收口）已在当前工作树以 feat+test 收口：新增
 > `route_receipt` 按任务回执、AI 面板「多模型路由…」弹窗、AI 标注
 > 「vision 出候选 → reasoning 整理草案」编排；默认关、不新增依赖。
-> 两项均未经用户逐条验收，转 `local_unreviewed` 待验收，不计入 §1 的 71 条
+> 两项均未经用户逐条验收，转 `local_unreviewed` 待验收，不计入 §1 的 73 条
 > FEAT 计数。`open_tier1` 现为 0。
 
 ### 2.3 waiting_conditions（等条件，不是欠账）
@@ -327,7 +353,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | ISSUE-010 | low | 扇出 | 取消只阻止后续 Agent，当前请求要等超时 | 状态栏会说明 | `multi_agent_ui.py` |
 | ISSUE-011 | low | 测试 | 干净 venv 无 PyQt6，GUI 测试模块被跳过 | Qt-free 逻辑测试仍全跑 | `tests/` |
 | ISSUE-012 | medium | 测试 | 无真实 API / 真实权重端到端，只有 fake / 注入 opener | 需要在有 key 的环境手工验 | `tests/` |
-| ISSUE-013 | medium | 版本 | 当前工作树全部未提交 | 需要用户明确授权 commit/push | git |
+| ISSUE-013 | medium | 版本 | 本地已有 8 个 commit 未推送（HEAD `c506450`） | 已本地提交；push 需用户显式授权 | git |
 | ISSUE-014 | low | 中间帧 | 帧预算只查单帧，不查总帧数×体积 | 8 帧上限 + 单帧预算 | `expr_frames_build.py` |
 | ISSUE-015 | low | 聊天记录 | 导出固定整个 SKU，UTF-8 纯文本 | 需要可按勾选导出 | `chat_history_ui.py` |
 
@@ -339,7 +365,8 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
    `arbiter.request()`，时间轴用 `set_timeline_blink()`。
 2. **保护文件**：`anim.py`、`arbiter.py`、`manifest_io.py`、
    `manifest.schema.json`、`effect_table.json`、`expr_state.py`、
-   `.github/workflows/` 自 `v0.4.0` 零 diff（工作树与 `v0.4.0..HEAD` 两条校验均为空）；改动需单独授权。
+   `.github/workflows/tests.yml` 自 `v0.4.0` 零 diff（工作树与 `v0.4.0..HEAD` 两条校验均为空）；
+   `build-exe.yml` / `release-exe.yml` 是后续已授权的打包 workflow 新增，不属于该基线。改动需单独授权。
    断言基线是 `tests/test_sway_fields.py::_PROTECTED_SHA256`（SHA256），逐文件值见
    frontmatter。`manifest_io.py` / `manifest.schema.json` 的 SHA256 在 `33264c4`
    按授权同 commit 重订；`expr_state.py` 自 `7531ff3` 恢复零字节保护。
@@ -358,32 +385,31 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
    sleepy/sad→half、angry→surprise），AI 输出仍走 `derive_allowed()` 白名单；
    时间轴「半眼」列只写 manifest `half`，不新增状态；
    AI 表情默认不画嘴角弧，避免双嘴。
-7. **测试基线**：v0.5.0 离屏全量为 `796 passed`（GUI 60）；干净 venv
-   `/tmp/petvenv2`（无 PyQt6，`MPLBACKEND=Agg`）为 `768 passed / 7 skipped /
-   2 failed`，2 failed 为既有 `test_v032_meeting`，按 P0-1 选 A 留痕，
-   **C-1 全绿口径本期未闭合**，不得包装成全绿。以实际复测为准，复测后同步更新
-   frontmatter 和 §5。
+7. **测试基线**：v0.5.2 离屏全量为 `862 passed`（GUI 64）；干净 venv
+   `/tmp/petvenv_c1`（无 PyQt6，`MPLBACKEND=Agg`）为 `830 passed / 9 skipped /
+   0 failed`，**C-1 已闭合**。以实际复测为准，复测后同步更新 frontmatter 和 §5。
 
 ---
 
 ## 5. 机器可读摘要
 
-> 订正（2026-12-04）：下方 `baseline` 为 2026-12-01 快照；现值见 front-matter
-> `correction_2026_12_04`（`v0.5.0 → c583837`、`origin/main = 4f43420`、本地 / 远端各 12 个 tag）。
+> 订正（2026-12-05）：`baseline` 已更新为本地 HEAD `c506450` / `origin/main = b08954c`
+> （领先 8 个 commit，未推送）；v0.5.0 时点快照与 tag 现值见 `correction_2026_12_04`。
 
 ```json
 {
   "project": "Desktop-Pet-Cutter-Generator",
-  "date": "2026-12-01",
-  "baseline": {"origin_main": "a838e88", "head": "a838e88", "tags": 10, "tags_remote": 10, "worktree": "docs_batch_pending"},
+  "date": "2026-12-05",
+  "baseline": {"origin_main": "b08954c", "head": "c506450", "tags": 10, "tags_remote": 10, "worktree": "docs_batch_pending",
+               "local_head": "c506450", "commits_ahead": 8, "pushed": false},
   "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-05",
-            "passed": 840, "gui_passed": 60,
-            "clean_venv": "768 passed / 7 skipped / 2 failed（6 个 skip 条目 / 7 个节点；/tmp/petvenv2，无 PyQt6）",
-            "c1_status": "未闭合：实有 2 项 failed（test_v032_meeting:776/826），不是证据形态问题",
-            "fake_pyqt_sim": "768 passed / 5 skipped / 2 failed / 2 collection errors；非验收证据",
-            "failed": 2, "skipped_gui_modules": 2, "release_receipt": "5a79e7c: 796 passed（离屏）/ GUI 60"},
-  "counts": {"unique_features": 71, "origin_main_reviewed": 41,
-             "local_unreviewed": 30, "open_tier1": 0,
+            "passed": 862, "gui_passed": 64,
+            "clean_venv": "830 passed / 9 skipped / 0 failed（/tmp/petvenv_c1，Python 3.10.12，无 PyQt6，MPLBACKEND=Agg）",
+            "c1_status": "已闭合：0 failed；9 个 skip 节点为 GUI 模块与既有 PyQt6 依赖用例",
+            "fake_pyqt_sim": "v0.5.0 时点模拟 768 passed / 5 skipped / 2 failed / 2 collection errors；非验收证据",
+            "failed": 0, "skipped_gui_modules": 2, "release_receipt": "本地 c506450: 862 passed（离屏）/ GUI 64；干净 venv 830/9/0"},
+  "counts": {"unique_features": 73, "origin_main_reviewed": 41,
+             "local_unreviewed": 32, "open_tier1": 0,
              "waiting_conditions": 5, "waiting_authorization": 0,
              "wont_fix": 10, "issues": 15},
   "tier1_claim_audit": {"claimed": 8, "landed_or_wired": 6,
@@ -395,7 +421,8 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
       "FEAT-PET-014", "FEAT-PET-015", "FEAT-PET-016", "FEAT-PET-017", "FEAT-PET-018",
       "FEAT-AI-004", "FEAT-AI-005", "FEAT-AI-006", "FEAT-AI-007", "FEAT-AI-009",
       "FEAT-MCP-001", "FEAT-MCP-002", "FEAT-MCP-003", "FEAT-MCP-004", "FEAT-MCP-005",
-      "FEAT-ASSET-011", "FEAT-PET-020", "FEAT-PET-021", "FEAT-PET-023", "FEAT-AI-016", "FEAT-AI-017", "FEAT-AI-018"]
+      "FEAT-ASSET-011", "FEAT-PET-020", "FEAT-PET-021", "FEAT-PET-023", "FEAT-AI-016", "FEAT-AI-017", "FEAT-AI-018",
+      "FEAT-AI-019", "FEAT-AI-020"]
   },
   "default_off": ["chat", "chat.search", "chat.web_search", "mcp.ask_pet", "cloud", "cloud.inbox", "voice", "routing", "agent",
                   "multi_agent", "meeting", "chat.usage_log", "cutout.text_guide", "ai_expression"],
@@ -410,11 +437,10 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
     "expr_state.py": "ca4e6ee9ab087474b901c35712a09545657a52061395b65e618729fe4b7ba638"
   },
   "workflow_sha256": "2f1b3cd6b663b87cf373386ec417e92385e342baf08995e908774bf2c3314b3a",
-  "scope": "release_v0_5_0",
+  "scope": "release_v0_5_0 + v0.5.2 本地批次",
   "review_state": "released_v0_5_0",
-  "commit_state": "committed_tagged_pushed",
-  "top_blockers": ["ISSUE-013",
-                   "C-1 干净 venv 全绿未闭合（2 项既有 test_v032_meeting 失败）"]
+  "commit_state": "committed_local_unpushed",
+  "top_blockers": ["本地 8 个 commit 未推送，push 需用户显式授权"]
 }
 ```
 

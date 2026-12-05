@@ -518,6 +518,26 @@ AI 对话期间（请求中 / 气泡展示 / 说话中）随机小对话与动�
   推理模型整理成同一 schema 的草案；整理失败会保留视觉候选并在报告里写明
   原因，不会静默吞掉。标注报告顶部显示两条任务的回执（实际 provider /
   model / 是否路由），面板状态行显示路由摘要。
+- 人设 / 记忆 skill（v0.5.2，本地批次）：AI 助手面板「人设 / 记忆 skill…」可选择
+  一类 `persona` 或 `memory` skill，点「从文件安装…」导入 JSON，或删除已安装项；
+  选择写入 `agent.json` 的 `skills.persona` / `skills.memory`，留空即保持旧行为。
+  skill 是声明式 JSON（`spec=desktop_pet_skill`、`spec_version=1.0`），只含封闭字段，
+  **不执行代码**，装好后落在 `~/.config/desktop_pet/skills/<kind>/<name>.json`（0600）。
+  内置 4 个：`persona_form`（只强调性格形式、抑制故事层）、`persona_full`、
+  `memory_default`、`memory_every_turn`（把记忆蒸馏间隔设为 1，仅选中时生效）。
+  最小示例：
+
+  ```json
+  {
+    "spec": "desktop_pet_skill",
+    "spec_version": "1.0",
+    "kind": "persona",
+    "name": "my_persona",
+    "description": "更短的句子，少讲身世",
+    "params": {"suppress_lore": true, "overlay": "只用短句，不主动提过去。"}
+  }
+  ```
+
 - 失败重试默认关：`chat.retry=0` 只跑一次；可设 1~2，已吐字后不再重试，
   避免气泡重复。
 - token / 费用默认不显示：`chat.usage_log=true` 时只在 stderr 打
@@ -579,6 +599,12 @@ AI 对话期间（请求中 / 气泡展示 / 说话中）随机小对话与动�
 - 记忆治理：桌宠空间卡片「AI → 记忆…」或桌宠右键「长期记忆…」可查看、
   编辑、删除当前桌宠的记忆；只操作上面同一份 0600 文件，不新增状态源，
   不碰 manifest / arbiter。
+- 记忆表达（v0.5.2）：召回行 `[recall]` 按查表分四档口吻（`source: code`），
+  精确档给标签 + gist，详情最多 3 条、每条 ≤80 字；模糊档只给标签 + gist，
+  不编新人名 / 日期 / 型号。已作废或被取代的条目进入 GHOST 档，可表达
+  「曾存在过但说不清」，但不会泄露被取代的原文。没有命中且当前不是记忆问句时，
+  不输出 `[recall]`。语义去重是本机归一化 + 字符二元组相似度，不是嵌入模型；
+  不需要额外依赖，也不联网。
 - 独立 Agent：`agent.json` 的 `agent.enabled=true` 且
   `profiles.<name>.surface=agent_stdio` 时，对话改走子进程 JSONL；
   输出仍是 `text / emotion / action / mood_hint / remember`，

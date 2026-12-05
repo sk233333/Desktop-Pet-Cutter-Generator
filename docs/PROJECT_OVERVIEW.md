@@ -1,7 +1,7 @@
 # 项目全景说明（Desktop Pet Cutter / 图片转桌宠）
 
-> 生成日期：2026-12-01
-> 依据：已提交的 `v0.5.0`（功能提交 `5a79e7c`），代码与测试为准，不描述愿望。
+> 生成日期：2026-12-05（v0.5.2 本地批次快照）
+> 依据：`released_v0_5_0` 已发布代码 + 本地未推送的 v0.5.2 批次，代码与测试为准，不描述愿望。
 > 详细功能 ID 与逐条证据见 [PROJECT_STATUS.md](PROJECT_STATUS.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 > 订正（2026-12-04）：本文件为 v0.5.0 时点快照。`v0.5.0` tag 现指 `c583837`（对象 `a552c372…`），
 > 本地 / 远端各 12 个 tag（含 `v0.6.0 → 294d2a2`、`v0.6.1 → 123c5c0`）；测试、红线与基线口径以
@@ -23,24 +23,25 @@
 
 | 项 | 当前值 |
 |---|---|
-| 分支状态 | 已提交并推送，`origin/main = 4f43420`（v0.5.0 时点为 `a838e88`；功能提交 `5a79e7c`，文档回执 `a838e88`） |
-| 测试 | `796 passed`（离屏，含 PyQt6 GUI 用例，GUI 60 条） |
-| Qt-free（真干净 venv 实测） | `/tmp/petvenv2`（Python 3.10.12，CI 五包，无 PyQt6；`import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下 `768 passed / 7 skipped / 2 failed`；2 failed 为既有 `test_v032_meeting:776/826`，**C-1 未闭合的原因是实有失败项，不是证据形态**。`PYTHONPATH` 空 PyQt6 包的模拟为 768 / 5 / 2 + 2 collection errors，仅解释 skip 记账差异，非验收口径 |
-| GUI 用例 | 60 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` + `tests/test_v050_gui.py` |
-| 保护文件 | 7 项零 diff（`anim.py`、`arbiter.py`、`manifest_io.py`、`manifest.schema.json`、`effect_table.json`、`expr_state.py`、`.github/workflows/`） |
+| 分支状态 | 本地 HEAD `c506450`，领先 `origin/main = b08954c` 共 8 个 commit；**未推送**（push 需用户显式授权） |
+| 测试 | `862 passed`（离屏，含 PyQt6 GUI 用例，GUI 64 条） |
+| Qt-free（真干净 venv 实测） | `/tmp/petvenv_c1`（Python 3.10.12，CI 五包，无 PyQt6；`import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下 `830 passed / 9 skipped / 0 failed`；**C-1 已闭合**。9 个 skip 为 GUI 模块与既有 PyQt6 依赖用例，不是失败 |
+| GUI 用例 | 64 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` + `tests/test_v050_gui.py` |
+| 保护文件 | 7 项零 diff（`anim.py`、`arbiter.py`、`manifest_io.py`、`manifest.schema.json`、`effect_table.json`、`expr_state.py`、`.github/workflows/tests.yml`）；`build-exe.yml` / `release-exe.yml` 为已授权新增，不属该基线 |
 | 新增 Python 依赖 | 0 |
 | 仓库内模型权重 | 无，全部用户自备 |
 | 默认网络 | 关闭 |
 
 功能计数（PROJECT_STATUS 口径，scope = `release_v0_5_0`）：
 
-- **71** 个功能点 = **41** 已放行 + **30** 本地未审（30 指 `review_split.local_unreviewed_ids` 的 30 个 ID，含 AUTH-01~05 落地项）；
-- `open_tier1 = 1`、`waiting_conditions = 5`、`wont_fix = 10`、`issues = 15` 是**独立的状态 / 问题计数，不与 71 相加**，也不从 30 里扣减；
-- 因此不要用 `41 + 30 + 1 + 5` 这种口径汇总；同一个功能可能同时带 `local_unreviewed` 与 `open_tier1` 标记，按 ID 引用，不按数字相加；
-- PROJECT_STATUS §1 标题仍写「69 条 FEAT-*」，与 front-matter 的 71 有 2 条差异；**以 counts 与 `review_split` 的 ID 列表为准**，该表头差异登记进 R0 订正清单；
+- **73** 个功能点 = **41** 已放行 + **32** 本地未审（32 指 `review_split.local_unreviewed_ids` 的 32 个 ID，含 AUTH-01~05 落地项与 v0.5.2 的 B4/B5）；
+- `open_tier1 = 0`、`waiting_conditions = 5`、`wont_fix = 10`、`issues = 15` 是**独立的状态 / 问题计数，不与 73 相加**，也不从 32 里扣减；
+- 因此不要用 `41 + 32 + 0 + 5` 这种口径汇总；同一个功能可能同时带 `local_unreviewed` 与 `open_tier1` 标记，按 ID 引用，不按数字相加；
+- PROJECT_STATUS §1 的 FEAT 表头已同步为「73 条 / 41 + 32」，不再有旧版 69 与 71 的 2 条差异；**仍以 counts 与 `review_split` 的 ID 列表为准**；
 - v0.5.0 功能提交 `5a79e7c`、文档回执 `a838e88` 均已推送；clone 后以 `git log -1` 为准。
 
-> **当前阶段判断**：v0.5.0 已实现并提交；三块新能力默认关，后续按 v0.5.1 候选另算。
+> **当前阶段判断**：v0.5.0 已发布；v0.5.2（记忆印象层 + 人设/记忆 skill）已本地提交、
+> 未推送，正在等用户验收与 push 授权。
 
 ---
 
@@ -80,6 +81,8 @@
 | 流式对话 | 气泡流式显示，结束写聊天记录 | `chat_worker.py`、`chat_provider.py` |
 | 人设卡 | 按 SKU 读只读白名单，注入 `[persona]` 短段；默认关 | `persona_card.py`、`chat_contract.py` |
 | 长期记忆 | 按 SKU + stem 存储，`remember` 语义触发；可查看 / 编辑 / 删除 | `memory_store.py`、`memory_ui.py` |
+| 记忆印象层（v0.5.2） | 信任表达四档（`source: code`）、GHOST 档、本地语义去重、episodes 语义召回；模糊档不编新人名 / 日期 / 型号 | `memory_writer.py`、`chat_worker.py` |
+| 人设 / 记忆 skill（v0.5.2） | 声明式 JSON，可安装 / 替换 / 卸载；默认空选择时与旧版一致；不执行代码 | `skills.py`、`persona_card.py`、`ui_app.py` |
 | 当前时间注入 | system prompt 带本地日期与星期 | `chat_contract.py` |
 | 接口绑定 | 每只桌宠可绑不同 provider / model | `chat_contract.py`、`ui_app.py` |
 | 联网搜索 | `chat.search` 默认关，可全局 / profile / SKU / 单只 / 会议角色覆盖 | `chat_provider.py` |
@@ -176,6 +179,7 @@ flowchart LR
 | `chat.search` | `false` | 服务端联网搜索开关；可 `true` 或 `{field,value}` |
 | `chat.json_mode` | `object` | 是否要求 JSON 回复；搜索开启时不发送 |
 | `persona.enabled` | `false` | 是否注入人设卡 |
+| `skills.persona` / `skills.memory` | 空 | 选择已安装的人设 / 记忆 skill；空 = 保持旧行为 |
 | `routing.enabled` | `false` | 多模型路由 |
 | `agent.enabled` | `false` | 本地 Agent 循环 |
 | `mcp.allow_ask` | `false` | 是否允许 MCP `ask_pet` |
@@ -207,6 +211,8 @@ flowchart LR
 |---|---|---|
 | TIER1-01 | 系统钥匙串写入 / 删除 / 迁移 | ✅ 已补（`c13fc86`，待验收）：`set_password`、删除、0600 文件迁移；入口在 AI 面板「模型接口」内嵌，失败回退本地 0600 文件 |
 | TIER1-02 | 多模型路由完整收口 | ✅ 已补（待验收）：`route_receipt` 按任务回执、AI 面板「多模型路由…」弹窗、AI 标注「vision 出候选 → reasoning 整理草案」编排；默认关，不新增依赖 |
+| B4 | 记忆印象层（四档 / GHOST / 语义去重 / episodes 召回） | ✅ 已补（本地 `15e5b09`，未推送，待验收）：`FEAT-AI-019`，10 项测试 |
+| B5 | 可安装可替换的人设 / 记忆 skill | ✅ 已补（本地 `c506450`，未推送，待验收）：`FEAT-AI-020`，12 项测试；声明式 JSON，不执行代码 |
 
 ### 7.2 产品能力缺口（尚未实现）
 
@@ -263,6 +269,8 @@ Desktop-Pet-Cutter-Generator/
 │   ├── chat_history_store.py     聊天记录存储
 │   ├── chat_history_ui.py        聊天记录窗口
 │   ├── memory_store.py           长期记忆
+│   ├── memory_writer.py          记忆去重 / 蒸馏 / 印象层召回
+│   ├── skills.py                 人设 / 记忆 skill（声明式 JSON）
 │   ├── persona_card.py           人设卡
 │   ├── meeting.py                开会评审
 │   ├── multi_agent_runtime.py    多 Agent 多轮讨论
@@ -290,24 +298,24 @@ Desktop-Pet-Cutter-Generator/
 python3 -m pytest -q
 
 # Qt-free 干净 venv（按 C-1 口径带 MPLBACKEND=Agg）
-/tmp/petvenv2/bin/python -c "import PyQt6"   # 预期 ModuleNotFoundError
-MPLBACKEND=Agg /tmp/petvenv2/bin/python -m pytest -q
+/tmp/petvenv_c1/bin/python -c "import PyQt6"   # 预期 ModuleNotFoundError
+MPLBACKEND=Agg /tmp/petvenv_c1/bin/python -m pytest -q -rs
 
 # 保护文件相对基线零 diff（比对工作树，不只看 git status）
-git diff --name-only ea591d4 -- \
+git diff --name-only v0.4.0 -- \
   desktop_pet/anim.py desktop_pet/arbiter.py desktop_pet/manifest_io.py \
   desktop_pet/manifest.schema.json desktop_pet/effect_table.json \
-  desktop_pet/expr_state.py .github/workflows
+  desktop_pet/expr_state.py .github/workflows/tests.yml
 # 输出为空才算零 diff；git status --porcelain 只能说明“有没有改过”，
-# 不能证明“相对基线 ea591d4 没改”。
+# 不能证明“相对基线 v0.4.0 没改”。
 ```
 
-当前回执（v0.5.0，详见 [V0_5_STATUS.md](V0_5_STATUS.md)）：
+当前回执（v0.5.2 本地批次，2026-12-05 实测；详见 [PROJECT_STATUS.md](PROJECT_STATUS.md)）：
 
-- 离屏全量：`796 passed`（GUI 60）。
-- 真干净 venv `/tmp/petvenv2`：`768 passed / 7 skipped / 2 failed`；`import PyQt6` 返回 `ModuleNotFoundError`。
-- 差值 19 的构成：21 个用例（`test_pet_window_mouth` 19 + `test_v050_gui` 2）被两个模块级 skip 折成 2 个节点，净少 19；**不是**「全部来自 `test_pet_window_mouth` 的 19 个节点」。
-- 保护 7 项：`git diff --name-only v0.4.0..HEAD -- <7 项>` 输出为空；`arbiter.py` 单独 diff 也为空。
+- 离屏全量：`862 passed`（GUI 64）。
+- 真干净 venv `/tmp/petvenv_c1`：`830 passed / 9 skipped / 0 failed`；`import PyQt6` 返回 `ModuleNotFoundError`；**C-1 已闭合**。
+- 9 个 skip 节点：`test_pet_window_mouth:17`（1）、`test_v050_gui:14`（1）、`test_v032_meeting:469`（1）、`:535`（2）、`:559`（1）、`:583`（1）、`:776`（1）、`:827`（1）。
+- 保护 7 项：`git diff --name-only v0.4.0 -- <7 项>` 输出为空；`arbiter.py` 单独 diff 也为空。
 
 测试分层：
 

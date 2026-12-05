@@ -2,6 +2,26 @@
 
 按时间倒序。只记会影响观感或数据格式的行为变更；内部重构不列。
 
+## v0.5.2（记忆印象层与 skill，2026-12-05，本地未推送）
+
+- **记忆印象层（B4）**：
+  - 信任表达四档改为代码查表（`source: code`），由记忆条目的活跃度 / 来源决定口吻；
+    不新增第二层情绪状态机，仍只输出一行 `[recall]`。
+  - 新增 GHOST 档：能读到 `inactive` / `superseded` 条目，表达「曾存在过但说不清」；
+    只给标签与 gist，不泄露被取代的原文、人名、日期或型号。
+  - 语义去重改为本地归一化：多字近义词词表 + 字符二元组 Jaccard（`similarity`
+    取原始与归一后的较大值），**不是嵌入模型**，不新增依赖。
+  - episodes 语义召回接入 prompt；无 active 命中且不是记忆问句时不输出 `[recall]`；
+    精确档详情最多 3 条、每条 ≤80 字。
+- **人设 / 记忆 skill（B5）**：
+  - 新增声明式 JSON skill：`spec=desktop_pet_skill`、`spec_version=1.0`，
+    仅 `persona` / `memory` 两类；字段与参数键封闭，安装后 0600 落盘，**不执行代码**。
+  - 内置 `persona_form`（抑制故事层）、`persona_full`、`memory_default`、
+    `memory_every_turn`（把蒸馏间隔设为 1，仅在选中时生效）。
+  - AI 面板新增「人设 / 记忆 skill…」：选择、从文件安装、删除；
+    选择写入 `agent.json` 的 `skills.persona` / `skills.memory`。
+  - 默认空选择时，prompt 与记忆节奏和 v0.5.0 完全一致；`skills` 已加入配置白名单。
+
 ## v0.5.1（记忆蒸馏与关系层优化，2026-12-01）
 
 - **关系进度条**：新增 `affinity ∈ [0,99]`，新 pair 一律 `2 心 / 50`；单次事件
