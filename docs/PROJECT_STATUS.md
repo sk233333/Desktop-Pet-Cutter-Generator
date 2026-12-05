@@ -1,7 +1,7 @@
 ---
 doc: project-status
 project: Desktop-Pet-Cutter-Generator
-generated_at: 2026-12-01
+generated_at: 2026-12-05
 source_of_truth: code + tests, not roadmap
 status_enum: [released_reviewed, local_unreviewed, open_tier1, waiting_conditions, waiting_authorization, wont_fix]
 branch_state: committed_tagged_pushed
@@ -28,8 +28,8 @@ baseline:
   workflow_sha256: 2f1b3cd6b663b87cf373386ec417e92385e342baf08995e908774bf2c3314b3a
 tests:
   source: "QT_QPA_PLATFORM=offscreen python3 -m pytest -q"
-  verified_at: 2026-12-01
-  passed: 796            # v0.5.0 全量（离屏，含 GUI 用例）
+  verified_at: 2026-12-05
+  passed: 840            # 当前工作树全量（离屏，含 GUI 用例）
   gui_passed: 60         # test_pet_window_mouth.py + test_v032_meeting.py + test_v050_gui.py
   qtfree_env: "真干净 venv /tmp/petvenv2（Python 3.10.12，CI 五包，无 PyQt6；import PyQt6 → ModuleNotFoundError）：MPLBACKEND=Agg 下 768 passed / 7 skipped / 2 failed（6 个 skip 条目、7 个节点）。C-1 未闭合的原因是实有 2 项 failed（test_v032_meeting:776/826），不是证据形态。"
   fake_pyqt_sim: "PYTHONPATH 空 PyQt6 包：768 passed / 5 skipped / 2 failed / 2 collection errors；仅解释 skip 记账差异，不作为验收证据"
@@ -40,12 +40,12 @@ counts:
   unique_features: 71
   origin_main_reviewed: 41   # 1cfa1d7 已放行范围内
   local_unreviewed: 30       # 含 UB-15 的 5 条 AUTH 落地项，未审，不计入任何档
-  open_tier1: 1              # TIER1-01 已于 c13fc86 收口待验收；剩 TIER1-02
+  open_tier1: 0              # TIER1-01 / TIER1-02 均已收口，待用户验收
   waiting_conditions: 5
   waiting_authorization: 0   # AUTH-01~05 已按用户授权落地，转为 local_unreviewed
   wont_fix: 10
   issues: 15
-tier1_claim_audit: {claimed: 8, landed_or_wired: 5, optional_dep: 1, waiting_auth: 1, true_gap: 1}
+tier1_claim_audit: {claimed: 8, landed_or_wired: 6, optional_dep: 1, waiting_auth: 1, true_gap: 0}
 protected_files_zero_diff: true
 new_python_dependencies: 0
 bundled_weights: false
@@ -253,17 +253,20 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | 系统钥匙串存取未实现 | 原只有 `keyring.get_password()` 读；v0.5.1 `c13fc86` 补 `set_password` / 删除 / 0600 文件迁移 + 模型接口内嵌 UI | **已收口（TIER1-01）**；代码与测试已落地，待用户验收 | `secrets_store.py`、`ui_app.py`、`tests/test_v051_keyring_write.py` |
 | 文本引导切割未接线 | `ai_cut_box.py` 已存在（命令后端 / 可选 GroundingDINO 惰性 import）；设置页「文本引导框选…」只读预览框 | **已接线（AUTH-02）**；真实权重与 CUDA 需用户环境，不下载 | `ai_cut_box.py`、`auth_ui.py`、`ui_app.py` |
 | Alpha matting 没做 | `matting_alpha()` 优先 `pymatting`，缺依赖时回退腐蚀/羽化 | **已实现（可选依赖）**；缺的是装依赖与真素材标定 | `cutout_to_pet.py:69-89` |
-| 多模型路由只做一半 | `resolve_route` / `task_model` 调用点已在；缺 UI 配置与“推理写参数 + 快模型视觉”的完整编排 | **部分收口（TIER1-02）** | `model_router.py:44`、`chat_provider.py:102`、`ai_annotate.py:170` |
+| 多模型路由只做一半 | `resolve_route` / `task_model` 调用点已在；v0.5.1 补 `route_receipt` 回执、AI 面板「多模型路由…」配置弹窗，以及 AI 标注「vision 出候选 → reasoning 整理草案」编排 | **已收口（TIER1-02）**；代码与测试已落地，待用户验收 | `model_router.py`、`ai_annotate.py`、`ui_app.py`、`tests/test_v051_tier1_02.py` |
 
 ### 2.2 open_tier1（真正没做完，授权内可收口）
 
 | id | 项 | 现状 | 还差 | 证据 |
 |---|---|---|---|---|
-| TIER1-02 | 多模型路由完整收口 | 有 `chat/vision/reasoning` 解析与调用点，默认关 | 路由任务配置 UI；推理模型写参数 + 快模型做视觉的编排；按任务回执 | `model_router.py`, `ui_app.py`, `ai_annotate.py` |
+| — | （无） | — | — | — |
 
-> TIER1-01（钥匙串写入 / 删除 / 0600 迁移）已于 `c13fc86` 以 feat+test 收口，
-> 入口在 AI 面板「模型接口」内嵌；代码已落地但未经用户逐条验收，转
-> `local_unreviewed` 待验收，不计入 §1 的 71 条 FEAT 计数。`open_tier1` 现只剩 TIER1-02。
+> TIER1-01（钥匙串写入 / 删除 / 0600 迁移）已于 `c13fc86` 以 feat+test 收口。
+> TIER1-02（多模型路由完整收口）已在当前工作树以 feat+test 收口：新增
+> `route_receipt` 按任务回执、AI 面板「多模型路由…」弹窗、AI 标注
+> 「vision 出候选 → reasoning 整理草案」编排；默认关、不新增依赖。
+> 两项均未经用户逐条验收，转 `local_unreviewed` 待验收，不计入 §1 的 71 条
+> FEAT 计数。`open_tier1` 现为 0。
 
 ### 2.3 waiting_conditions（等条件，不是欠账）
 
@@ -373,18 +376,18 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   "project": "Desktop-Pet-Cutter-Generator",
   "date": "2026-12-01",
   "baseline": {"origin_main": "a838e88", "head": "a838e88", "tags": 10, "tags_remote": 10, "worktree": "docs_batch_pending"},
-  "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-01",
-            "passed": 796, "gui_passed": 60,
+  "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-05",
+            "passed": 840, "gui_passed": 60,
             "clean_venv": "768 passed / 7 skipped / 2 failed（6 个 skip 条目 / 7 个节点；/tmp/petvenv2，无 PyQt6）",
             "c1_status": "未闭合：实有 2 项 failed（test_v032_meeting:776/826），不是证据形态问题",
             "fake_pyqt_sim": "768 passed / 5 skipped / 2 failed / 2 collection errors；非验收证据",
             "failed": 2, "skipped_gui_modules": 2, "release_receipt": "5a79e7c: 796 passed（离屏）/ GUI 60"},
   "counts": {"unique_features": 71, "origin_main_reviewed": 41,
-             "local_unreviewed": 30, "open_tier1": 1,
+             "local_unreviewed": 30, "open_tier1": 0,
              "waiting_conditions": 5, "waiting_authorization": 0,
              "wont_fix": 10, "issues": 15},
-  "tier1_claim_audit": {"claimed": 8, "landed_or_wired": 5,
-                        "optional_dep": 1, "waiting_auth": 1, "true_gap": 1},
+  "tier1_claim_audit": {"claimed": 8, "landed_or_wired": 6,
+                        "optional_dep": 1, "waiting_auth": 1, "true_gap": 0},
   "review_split": {
     "released_reviewed": "§1 中未列入 local_unreviewed_ids 的其余 41 条",
     "local_unreviewed_ids": ["FEAT-UI-003", "FEAT-UI-004", "FEAT-UI-005",
@@ -410,7 +413,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   "scope": "release_v0_5_0",
   "review_state": "released_v0_5_0",
   "commit_state": "committed_tagged_pushed",
-  "top_blockers": ["TIER1-02", "ISSUE-013",
+  "top_blockers": ["ISSUE-013",
                    "C-1 干净 venv 全绿未闭合（2 项既有 test_v032_meeting 失败）"]
 }
 ```
