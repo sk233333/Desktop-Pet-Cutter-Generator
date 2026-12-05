@@ -13,29 +13,37 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog,
                              QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                             QMessageBox, QPushButton, QSpinBox, QTabWidget,
-                             QVBoxLayout, QWidget)
+                             QMessageBox, QPushButton, QSpinBox,
+                             QStyledItemDelegate, QTabWidget, QVBoxLayout,
+                             QWidget)
 
 try:
+    from .chat_history_store import clear_history
     from .memory_store import (append_memory, clear_memory, delete_entries,
                                list_skus, load_memory, update_entry)
     from .memory_writer import (clear_episodes, clear_raw, delete_raw_at,
-                                list_episode_files, load_episodes, raw_records,
+                                epoch_path, list_episode_files, load_episodes,
+                                load_pending, raw_records, rewrite_pending,
                                 save_episodes, scope_key)
     from .relation_store import (familiarity_of, hearts_of, load_relations,
                                  relation_path, source_of, target_key)
 except ImportError:
+    from chat_history_store import clear_history
     from memory_store import (append_memory, clear_memory, delete_entries,
                               list_skus, load_memory, update_entry)
     from memory_writer import (clear_episodes, clear_raw, delete_raw_at,
-                               list_episode_files, load_episodes, raw_records,
+                               epoch_path, list_episode_files, load_episodes,
+                               load_pending, raw_records, rewrite_pending,
                                save_episodes, scope_key)
     from relation_store import (familiarity_of, hearts_of, load_relations,
                                 relation_path, source_of, target_key)
+
+# 每条记忆右侧的好感徽标：存增量，绘制由 _AffinityBadge 负责
+DELTA_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 def _stamp(at: str) -> str:
@@ -45,6 +53,34 @@ def _stamp(at: str) -> str:
 def _display(key: str) -> str:
     """落盘键 ``<sku>--<stem>`` 在界面上显示成「sku / stem」。"""
     return str(key or "").replace("--", " / ")
+
+
+class _AffinityBadge(QStyledItemDelegate):
+    """在每条记录右侧画好感变化徽标：涨绿 +1，跌红 -1。"""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        delta = index.data(DELTA_ROLE)
+        if isinstance(delta, bool) or not isinstance(delta, int) or not delta:
+            return
+        text = f"{delta:+d}"
+        positive = delta > 0
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(text) + 12
+        height = metrics.height() + 2
+        rect = QRectF(option.rect.right() - width - 8,
+                      option.rect.top() + 6, width, height)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#e8f8ef" if positive else "#fdecea"))
+        painter.drawRoundedRect(rect, height / 2, height / 2)
+        painter.setPen(QColor("#2f9c63" if positive else "#d9534f"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
 
 
 class MemoryWindow(QWidget):
@@ -134,6 +170,7 @@ class MemoryWindow(QWidget):
         self.list_items.setSelectionMode(
             QListWidget.SelectionMode.NoSelection)
         self.list_items.itemDoubleClicked.connect(self._edit_item)
+        self.list_items.setItemDelegate(_AffinityBadge(self.list_items))
 
         tools = QHBoxLayout()
         self.btn_all = QPushButton("全选 / 取消")
@@ -154,6 +191,11 @@ class MemoryWindow(QWidget):
         btn_clear.setObjectName("danger")
         btn_clear.clicked.connect(self._clear)
         tools.addWidget(btn_clear)
+        btn_reset = QPushButton("重置…")
+        btn_reset.setObjectName("danger")
+        btn_reset.setToolTip("删除这只桌宠的全部记忆、聊天记录与好感度，无法找回")
+        btn_reset.clicked.connect(self._reset)
+        tools.addWidget(btn_reset)
 
         self.tabs = QTabWidget()
         memory_page = QWidget()
@@ -431,9 +473,10 @@ class MemoryWindow(QWidget):
             if source:
                 lines.append(f"  source: {source}")
             delta = entry.get("affinity")
-            if isinstance(delta, int) and delta:
-                lines.append(f"  好感 {'+' if delta > 0 else ''}{delta}")
+            if isinstance(delta, bool) or not isinstance(delta, int):
+                delta = 0
             item = QListWidgetItem("\n".join(lines))
+            item.setData(DELTA_ROLE, delta)
             if entry.get("unverified"):
                 item.setForeground(QColor("#9aa3ad"))     # inferred 灰显
             item.setData(Qt.ItemDataRole.UserRole, pos)
@@ -589,3 +632,56 @@ class MemoryWindow(QWidget):
         self.status.setText(
             f"已清空：长期记忆 + {removed} 个摘要文件 + {raw_gone} 条原文。")
         self.reload()
+
+    def _reset(self):
+        """把这只桌宠的底层数据整个清掉：记忆、聊天记录、好感度。"""
+        key = self._current_key()
+        if not key:
+            return
+        if QMessageBox.warning(
+                self, "重置这只桌宠",
+                f"确定重置「{_display(key)}」？\n\n"
+                "会永久删除这只桌宠的长期记忆、对话原文、摘要、聊天记录，"
+                "以及好感度 / 熟悉度。\n"
+                "底层文件直接清空，无法找回。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        sku, stem = self._split_key(key)
+        scope = scope_key(sku, stem)
+        clear_memory(key)
+        removed = clear_episodes(sku, stem)
+        raw_gone = clear_raw(scope)
+        pending = load_pending()
+        rest = [x for x in pending
+                if str(x.get("scope") or "") != scope]
+        if len(rest) != len(pending):
+            rewrite_pending(rest)
+        gone = []
+        rel_error = ""
+        rel = relation_path(sku, stem)
+        if rel is not None:
+            try:
+                rel.unlink()
+                gone.append("关系")
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                rel_error = str(exc)
+        tier = epoch_path(sku, stem)
+        if tier is not None:
+            try:
+                tier.unlink()
+            except (FileNotFoundError, OSError):
+                pass
+        history_gone = clear_history(key)
+        self.reload()
+        if rel_error:
+            self.status.setText(
+                f"记忆与聊天记录已重置，但关系文件删除失败：{rel_error}")
+            return
+        self.status.setText(
+            f"已重置：长期记忆 + {removed} 个摘要文件 + {raw_gone} 条原文"
+            f" + {'聊天记录' if history_gone else '无聊天记录'}"
+            f" + {'好感度' if gone else '无关系文件'}，已无法找回。")

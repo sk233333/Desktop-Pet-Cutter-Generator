@@ -188,3 +188,93 @@ def test_memory_window_relation_is_read_only(tmp_path, monkeypatch):
         assert "初始化关系" not in btn_texts
     finally:
         win.close()
+
+
+def test_memory_window_raw_rows_carry_affinity_badge(tmp_path, monkeypatch):
+    """对话原文把每轮好感变化交给右侧徽标，不再塞进正文。"""
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    _no_user_config(monkeypatch)
+    monkeypatch.setattr(memory_ui, "load_memory", lambda *a, **k: [])
+    monkeypatch.setattr(memory_ui, "list_episode_files", lambda *a, **k: [])
+    monkeypatch.setattr(memory_ui, "load_episodes", lambda *a, **k: [])
+    monkeypatch.setattr(memory_ui, "load_relations",
+                        lambda *a, **k: {"hearts": {}, "familiarity": {},
+                                         "sources": {}, "known_lore": []})
+    monkeypatch.setattr(memory_ui, "relation_path",
+                        lambda *a, **k: tmp_path / "demo__idle.json")
+    monkeypatch.setattr(memory_ui, "raw_records", lambda *a, **k: [
+        {"at": "2025-01-01T10:00:00", "user": "嗨", "reply": "嗯",
+         "affinity": 1},
+        {"at": "2025-01-01T10:01:00", "user": "哼", "reply": "……",
+         "affinity": -1},
+        {"at": "2025-01-01T10:02:00", "user": "旧", "reply": "记录"},
+    ])
+    win = memory_ui.MemoryWindow(None, skus=["demo--idle"], current="demo--idle")
+    try:
+        rows = [win.list_items.item(i) for i in range(3)]
+        assert rows[0].data(memory_ui.DELTA_ROLE) == 1
+        assert rows[1].data(memory_ui.DELTA_ROLE) == -1
+        assert rows[2].data(memory_ui.DELTA_ROLE) == 0
+        assert "好感" not in rows[0].text()
+    finally:
+        win.close()
+
+
+def test_memory_window_reset_wipes_bottom_layer(tmp_path, monkeypatch):
+    """重置要真的删到底层：记忆、原文、摘要、待蒸馏、关系、纪元、聊天记录。"""
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    _no_user_config(monkeypatch)
+    monkeypatch.setattr(memory_ui, "load_memory", lambda *a, **k: [])
+    monkeypatch.setattr(memory_ui, "list_episode_files", lambda *a, **k: [])
+    monkeypatch.setattr(memory_ui, "load_episodes", lambda *a, **k: [])
+    monkeypatch.setattr(memory_ui, "raw_records", lambda *a, **k: [])
+    monkeypatch.setattr(memory_ui, "load_relations",
+                        lambda *a, **k: {"hearts": {}, "familiarity": {},
+                                         "sources": {}, "known_lore": []})
+    rel = tmp_path / "demo__idle.json"
+    rel.write_text("{}", encoding="utf-8")
+    tier = tmp_path / "demo__idle.tier"
+    tier.write_text('{"epoch": 3}', encoding="utf-8")
+    monkeypatch.setattr(memory_ui, "relation_path", lambda *a, **k: rel)
+    monkeypatch.setattr(memory_ui, "epoch_path", lambda *a, **k: tier)
+    calls = {}
+
+    def save_pending(rest, *a, **k):
+        calls["pending"] = rest
+        return True
+
+    monkeypatch.setattr(memory_ui, "clear_memory",
+                        lambda key: calls.setdefault("memory", key) or True)
+    monkeypatch.setattr(memory_ui, "clear_episodes",
+                        lambda sku, stem: calls.setdefault(
+                            "episodes", (sku, stem)) and 0)
+    monkeypatch.setattr(memory_ui, "clear_raw",
+                        lambda scope: calls.setdefault("raw", scope) and 0)
+    monkeypatch.setattr(memory_ui, "load_pending", lambda *a, **k: [
+        {"scope": "demo__idle", "text": "x"}, {"scope": "other", "text": "y"}])
+    monkeypatch.setattr(memory_ui, "rewrite_pending", save_pending)
+    monkeypatch.setattr(memory_ui, "clear_history",
+                        lambda key: calls.setdefault("history", key) or True)
+
+    class _MB:
+        StandardButton = memory_ui.QMessageBox.StandardButton
+
+        @staticmethod
+        def warning(*a, **k):
+            return _MB.StandardButton.Yes
+
+    monkeypatch.setattr(memory_ui, "QMessageBox", _MB)
+    win = memory_ui.MemoryWindow(None, skus=["demo--idle"], current="demo--idle")
+    try:
+        win._reset()
+        assert calls["memory"] == "demo--idle"
+        assert calls["episodes"] == ("demo", "idle")
+        assert calls["raw"] == "demo__idle"
+        assert calls["history"] == "demo--idle"
+        assert calls["pending"] == [{"scope": "other", "text": "y"}]
+        assert not rel.exists()
+        assert not tier.exists()
+        assert "已重置" in win.status.text()
+        assert "无法找回" in win.status.text()
+    finally:
+        win.close()
