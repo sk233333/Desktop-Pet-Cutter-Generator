@@ -5,8 +5,10 @@
 与 ``chat_provider`` 的「服务端搜索字段」是两条独立通道：
 - 本模块只在本地发搜索请求（主持人可拆多词并行），拿到标题 / 摘要 / URL；
 - 结果按问题缓存，会议里 N 只桌宠共用同一份，不重复计费；
-- 默认零网络：必须 ``agent.json`` 里有 ``web_search`` 配置且能解析到 key，
-  同时这只桌宠的 ``chat.web_search=true``（会议里是「联网」勾选）才会触发。
+- 默认开启，但零副作用：``agent.json`` 里必须有 ``web_search`` 配置且能
+  解析到 key 才会真的发请求；配好后这只桌宠默认就搜，除非在桌宠空间
+  「AI → 联网检索（本地）」里显式关掉。单只对话里用户明确说
+  「联网 / 天气 / 新闻」等（``turn_mode``）时，即使显式关掉也会临时搜一次。
 
 只依赖标准库 urllib；不 import Qt，不写盘。检索失败不抛给 UI，而是返回
 一段「没获取到资料」的说明，让模型直接说不知道，避免编造。
@@ -96,7 +98,13 @@ def ready(cfg: dict) -> bool:
 
 
 def enabled_for_pet(cfg: dict, sku: str = "", stem: str = "") -> bool:
-    """这只桌宠是否显式开了本地检索（默认关）。"""
+    """这只桌宠是否启用本地检索（默认开，只有显式 false 才关）。
+
+    桌宠 / SKU 的 ``chat.web_search`` 是唯一开关；旧版本把全局默认值
+    ``false`` 持久化进 ``agent.json``，这里视作「没设置」，避免升级后
+    还要逐只手动打开。配置本身不可用（没 key / 接口不对）时一律返回
+    ``False``，不会发任何网络请求。
+    """
     if not ready(cfg):
         return False
     try:
@@ -104,10 +112,7 @@ def enabled_for_pet(cfg: dict, sku: str = "", stem: str = "") -> bool:
     except ImportError:
         from chat_contract import pet_chat_override
     override = pet_chat_override(cfg, sku, stem)
-    chat = cfg.get("chat") if isinstance(cfg, dict) else None
-    chat = chat if isinstance(chat, dict) else {}
-    value = override.get("web_search", chat.get("web_search"))
-    return value is True
+    return override.get("web_search") is not False
 
 
 def mode_for_pet(cfg: dict, sku: str = "", stem: str = "") -> str:
@@ -128,6 +133,40 @@ def mode_for_pet(cfg: dict, sku: str = "", stem: str = "") -> str:
     mode = str(override.get("search_mode") or chat.get("search_mode")
                or "tool").strip().lower()
     return "inject" if mode == "inject" else "tool"
+
+
+# 用户话里明确要联网 / 实时信息时，即使这只桌宠没开常驻检索，也临时搜一次。
+# 只收「明确请求」与「必须实时数据」两类词，避免日常闲聊每句都计费。
+WEB_REQUEST_WORDS = (
+    "联网", "上网", "搜索", "搜一下", "搜搜", "帮我搜", "查一下", "查查",
+    "帮我查", "百度", "谷歌", "天气", "气温", "下雨", "下雪", "空气质量",
+    "台风", "新闻", "热搜", "实时", "最新消息", "最新新闻", "汇率", "股价",
+    "比分", "现在几点",
+)
+
+
+def explicit_request(text: str) -> bool:
+    """用户这句话是否明确要求联网 / 实时信息。"""
+    raw = str(text or "")
+    return bool(raw.strip()) and any(word in raw for word in WEB_REQUEST_WORDS)
+
+
+def turn_mode(cfg: dict, sku: str = "", stem: str = "",
+              question: str = "") -> tuple[str, bool]:
+    """本轮检索模式 ``(mode, forced)``。
+
+    用户这轮明确说了「联网 / 天气 / 新闻」等，固定走 ``inject``（先搜再喂）
+    保证一定搜到，``forced`` 为真；其余情况按桌宠自己的开关与模式走，默认
+    开启、模型自主决定。``forced`` 为真时调用方应跳过桌宠开关直接检索。
+    """
+    if not ready(cfg):
+        return "", False
+    enabled = enabled_for_pet(cfg, sku, stem)
+    if question and explicit_request(question):
+        return "inject", True
+    if enabled:
+        return mode_for_pet(cfg, sku, stem), False
+    return "", False
 
 
 def _post_json(url: str, payload: dict, headers: dict, timeout: float) -> dict:
@@ -520,9 +559,12 @@ def attach_sources(text: str, results: list[dict]) -> str:
 
 
 def capture_for_pet(cfg: dict, sku: str, stem: str, query: str,
-                    sink: list[dict]) -> str:
-    """单只桌宠入口：先搜再把结果行追加到 ``sink``，供回答补来源脚注。"""
-    if not enabled_for_pet(cfg, sku, stem) or not ready(cfg):
+                    sink: list[dict], force: bool = False) -> str:
+    """单只桌宠入口：先搜再把结果行追加到 ``sink``，供回答补来源脚注。
+
+    ``force`` 用于用户本轮明确要求联网、但桌宠常驻开关未开的一次性检索。
+    """
+    if not (force or enabled_for_pet(cfg, sku, stem)) or not ready(cfg):
         return ""
     try:
         rows = search(cfg, query)

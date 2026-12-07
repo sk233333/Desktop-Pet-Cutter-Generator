@@ -6,7 +6,7 @@
     "key_env": "DESKTOP_PET_API_KEY",
     "thinking": false,
     "search": false,
-    "web_search": false,
+    "web_search": true,
     "search_mode": "tool",
     "allow_launch": false,
     "timeout_ms": 8000,

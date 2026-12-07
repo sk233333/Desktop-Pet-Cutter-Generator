@@ -321,7 +321,8 @@ class ChatWorker(QThread):
             self.persona, self.allowed, memories,
             persona_block=persona_text,
             relation_block=rel_block, lore_block=lore_block)
-        mode = web_search_mod.mode_for_pet(self.cfg, self.sku, self.stem)
+        mode, forced = web_search_mod.turn_mode(
+            self.cfg, self.sku, self.stem, user_text)
         messages = self.messages
         prefetched = ""
         if mode == "tool":
@@ -332,7 +333,7 @@ class ChatWorker(QThread):
             except Exception:            # noqa: BLE001 —— 接口不支持就退回先搜再喂
                 sys_msg = self._with_web_search(sys_msg)
         elif mode == "inject":
-            sys_msg = self._with_web_search(sys_msg)
+            sys_msg = self._with_web_search(sys_msg, force=forced)
         loop = loop_config(self.cfg)
         try:
             if loop["enabled"]:
@@ -405,10 +406,12 @@ class ChatWorker(QThread):
             messages = messages + [assistant] + tool_msgs
         return sys_msg, messages, ""
 
-    def _with_web_search(self, sys_msg: str) -> str:
+    def _with_web_search(self, sys_msg: str, force: bool = False) -> str:
         """这只桌宠开了本地检索时，先搜一次再把资料拼进 system prompt。
 
-        未开启 / 未配置 / 检索失败都原样或带说明返回，不影响正常对话。
+        ``force`` 用于用户明确说了「联网 / 天气」等、但桌宠常驻开关没开的
+        情况：本轮临时检索一次。未开启 / 未配置 / 检索失败都原样或带说明
+        返回，不影响正常对话。
         """
         query = ""
         for m in reversed(self.messages):
@@ -420,10 +423,15 @@ class ChatWorker(QThread):
         if not query:
             return sys_msg
         block = web_search_mod.capture_for_pet(
-            self.cfg, self.sku, self.stem, query, self._sources)
+            self.cfg, self.sku, self.stem, query, self._sources, force=force)
         if not block:
             return sys_msg
-        return f"{sys_msg}\n{block}\n回答末尾保留实际引用的来源链接。"
+        if force and "检索失败" not in block and "没有检索到可用资料" not in block:
+            note = ("用户本轮明确要求联网 / 实时信息，上面是实际检索结果；"
+                    "请直接依据资料回答，不要再说明自己无法联网。")
+        else:
+            note = "回答末尾保留实际引用的来源链接。"
+        return f"{sys_msg}\n{block}\n{note}"
 
     def _run_once(self, sys_msg: str, messages: list[dict] | None = None,
                   prefetched: str = ""):

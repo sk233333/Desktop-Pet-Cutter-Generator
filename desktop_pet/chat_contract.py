@@ -40,7 +40,7 @@ _DEFAULT_CHAT = {
     "key_env": "DESKTOP_PET_API_KEY",
     "thinking": False,
     "search": False,      # 服务端联网搜索参数，默认关；按 provider 声明字段
-    "web_search": False,  # 应用侧联网检索（先搜再喂），默认关；需 web_search 配置
+    "web_search": True,   # 应用侧联网检索（先搜再喂），默认开；需 web_search 配置
     "search_mode": "tool",  # tool=模型自主调用搜索（默认）；inject=每次先搜再喂
     "allow_launch": False,  # 对话能否调用 launch:* 动作（默认关，避免聊天代开程序）
     "voice": False,       # AI 回复朗读；需先在桌宠空间选好音色，默认关
@@ -751,8 +751,8 @@ def write_pet_search(sku: str, stem: str, value, path=None) -> dict:
 def write_pet_web_search(sku: str, stem: str, value, path=None) -> dict:
     """只改这只桌宠的本地联网检索开关（应用侧先搜再喂）。
 
-    与 ``write_pet_search``（服务端字段）是两个独立开关；``False`` 同样
-    写成显式关闭，方便覆盖全局 ``chat.web_search``。
+    与 ``write_pet_search``（服务端字段）是两个独立开关；``False`` 写成显式
+    关闭（没写过时默认开），``True`` 写成显式开启。
     """
     sku, stem = str(sku or ""), str(stem or "")
     if not sku or not stem:

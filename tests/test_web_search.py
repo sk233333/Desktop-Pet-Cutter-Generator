@@ -136,13 +136,17 @@ def test_enabled_for_pet_uses_pet_switch(monkeypatch, tmp_path):
     target = tmp_path / "agent.json"
 
     cfg = cc.load_agent_config(target)
+    assert ws.enabled_for_pet(cfg, "cat", "a") is True  # 默认开
+
+    cc.write_pet_web_search("cat", "a", False, target)
+    cfg = cc.load_agent_config(target)
+    assert cc.pet_chat_override(cfg, "cat", "a")["web_search"] is False
     assert ws.enabled_for_pet(cfg, "cat", "a") is False
+    assert ws.enabled_for_pet(cfg, "cat", "b") is True
 
     cc.write_pet_web_search("cat", "a", True, target)
     cfg = cc.load_agent_config(target)
-    assert cc.pet_chat_override(cfg, "cat", "a")["web_search"] is True
     assert ws.enabled_for_pet(cfg, "cat", "a") is True
-    assert ws.enabled_for_pet(cfg, "cat", "b") is False
 
 
 def test_sources_footer_dedupes_and_skips_non_http():
@@ -306,8 +310,60 @@ def test_chat_worker_injects_once_per_run():
     assert "capture_for_pet" in src
     assert "def _with_web_search" in src
     # inject 模式一次；tool 模式失败时退回一次，共两处
-    assert src.count("self._with_web_search(sys_msg)") == 2
+    assert src.count("self._with_web_search(sys_msg") == 2
     assert 'mode == "tool"' in src
+    # 用户这轮明确说「联网 / 天气」时，即使桌宠开关没开也临时检索
+    assert "turn_mode(" in src
+    assert "force=forced" in src
+
+
+def test_explicit_request_detects_web_phrases():
+    assert ws.explicit_request("联网搜索一下今天河南新乡天气怎么样？") is True
+    assert ws.explicit_request("帮我查一下今天的新闻") is True
+    assert ws.explicit_request("现在几点") is True
+    assert ws.explicit_request("今天好累，陪我聊会儿") is False
+    assert ws.explicit_request("") is False
+
+
+def test_turn_mode_forces_once_when_pet_switch_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOCHA_API_KEY", "test-key")
+    target = tmp_path / "agent.json"
+    cc.write_pet_web_search("cat", "a", False, target)
+    cfg = cc.load_agent_config(target)
+    # 桌宠显式关了常驻检索，但用户明确要求联网 → 本轮强制注入
+    assert ws.turn_mode(cfg, "cat", "a", "联网查今天新乡天气") == ("inject", True)
+    # 日常闲聊不触发
+    assert ws.turn_mode(cfg, "cat", "a", "今天好累") == ("", False)
+    # 常驻开关开着（默认就是开）时，明确请求仍固定先搜再喂
+    cc.write_pet_web_search("cat", "a", True, target)
+    cfg = cc.load_agent_config(target)
+    assert ws.turn_mode(cfg, "cat", "a", "联网查天气") == ("inject", True)
+    # 日常闲聊按常驻模式走（默认 tool，由模型决定搜不搜）
+    assert ws.turn_mode(cfg, "cat", "a", "今天好累") == ("tool", False)
+
+
+def test_turn_mode_requires_ready(monkeypatch, tmp_path):
+    monkeypatch.delenv("BOCHA_API_KEY", raising=False)
+    cfg = cc.load_agent_config(tmp_path / "agent.json")
+    assert ws.turn_mode(cfg, "cat", "a", "联网查天气") == ("", False)
+
+
+def test_capture_for_pet_force_bypasses_pet_switch(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOCHA_API_KEY", "test-key")
+
+    def fake(url, payload, headers, timeout):
+        return BOCHA_OK
+
+    monkeypatch.setattr(ws, "_post_json", fake)
+    ws.clear_cache()
+    target = tmp_path / "agent.json"
+    cc.write_pet_web_search("cat", "a", False, target)
+    cfg = cc.load_agent_config(target)
+    sink = []
+    assert ws.capture_for_pet(cfg, "cat", "a", "新乡天气", sink) == ""
+    block = ws.capture_for_pet(cfg, "cat", "a", "新乡天气", sink, force=True)
+    assert "[联网资料]" in block
+    assert len(sink) == 2
 
 
 def test_meeting_searches_builds_block_once():
@@ -373,7 +429,7 @@ def test_save_settings_clamps_count(monkeypatch, tmp_path):
 def test_example_config_documents_web_search():
     data = json.loads((ROOT / "desktop_pet" / "agent.json.example").read_text(
         encoding="utf-8"))
-    assert data["chat"]["web_search"] is False
+    assert data["chat"]["web_search"] is True
     assert data["web_search"]["provider"] == "bocha"
     assert data["web_search"]["endpoint"].startswith("<")
     assert data["web_search"]["key_env"] == "BOCHA_API_KEY"

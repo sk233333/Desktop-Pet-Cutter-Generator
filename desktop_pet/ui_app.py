@@ -1107,8 +1107,8 @@ class AIPanelDialog(QDialog):
         box = QGroupBox("联网搜索（可选）")
         lay = QVBoxLayout(box)
         hint = QLabel("给桌宠和会议提供网页检索；所有接口共用同一份，"
-                      "默认让模型自己决定搜不搜。开关按桌宠在"
-                      "「AI → 联网检索（本地）」里设置，默认关。")
+                      "默认让模型自己决定搜不搜。配置好这里后，桌宠默认开启，"
+                      "可在「AI → 联网检索（本地）」里逐只关掉。")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #7b8798;")
         lay.addWidget(hint)
@@ -4998,11 +4998,16 @@ class PetSpaceWindow(QWidget):
         act_search = menu.addAction(
             ("✓ " if cur_search else "") + "服务端联网…")
         act_search.setToolTip("测试当前接口是否支持服务端联网搜索；支持才开启")
-        cur_web = bool(override.get("web_search", chat.get("web_search")))
+        try:
+            from . import web_search as _web_search
+        except ImportError:
+            import web_search as _web_search
+        cur_web = _web_search.enabled_for_pet(cfg, sku, stem)
         act_web = menu.addAction(
             ("✓ " if cur_web else "") + "联网检索（本地）…")
         act_web.setToolTip(
-            "先本地搜一次再把结果发给模型；多个接口共用同一份，需 web_search 配置")
+            "先本地搜一次再把结果发给模型；多个接口共用同一份，需 web_search 配置。"
+            "默认开启，点一下可关掉这只桌宠")
         mode_now = str(override.get("search_mode",
                                     chat.get("search_mode")) or "tool")
         act_mode = menu.addAction(

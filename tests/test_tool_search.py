@@ -55,7 +55,10 @@ def test_search_mode_defaults_to_tool(monkeypatch, tmp_path):
     cc.write_pet_search_mode("cat", "a", "inject", target)
     cfg = cc.load_agent_config(target)
     assert ws.mode_for_pet(cfg, "cat", "a") == "inject"
-    # 没开检索的桌宠没有模式
+    # 默认开的桌宠也有模式；显式关掉后没有模式
+    assert ws.mode_for_pet(cfg, "cat", "b") == "tool"
+    cc.write_pet_web_search("cat", "b", False, target)
+    cfg = cc.load_agent_config(target)
     assert ws.mode_for_pet(cfg, "cat", "b") == ""
     # 非法值回落 inject（显式选择才写 inject）
     cc.write_pet_search_mode("cat", "a", "weird", target)
@@ -65,7 +68,7 @@ def test_search_mode_defaults_to_tool(monkeypatch, tmp_path):
 
 def test_worker_uses_tool_round_and_falls_back():
     src = (ROOT / "desktop_pet" / "chat_worker.py").read_text(encoding="utf-8")
-    assert "mode_for_pet" in src
+    assert "turn_mode" in src
     assert "complete_once(" in src
     assert "def _tool_round" in src
     assert '"role": "tool"' in src
