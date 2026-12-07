@@ -43,6 +43,13 @@ PARTS = ("runtime", "base", "custom")
 SIZE_HINT = ("首次安装需下载约 3–5 GB（独立运行时、PyTorch 和两个语音模型），"
              "请预留约 10 GB 磁盘空间。")
 _DEPS = ("qwen-tts", "soundfile", "modelscope")
+# pypi.org 在国内经常超时，按顺序尝试镜像，最后一个兜底官方源
+PIP_INDEXES = (
+    ("清华镜像", "https://pypi.tuna.tsinghua.edu.cn/simple"),
+    ("阿里云镜像", "https://mirrors.aliyun.com/pypi/simple"),
+    ("PyPI 官方源", "https://pypi.org/simple"),
+)
+_DEPS_ENV = {"UV_HTTP_TIMEOUT": "120", "PIP_DEFAULT_TIMEOUT": "120"}
 
 
 class InstallCancelled(RuntimeError):
@@ -303,12 +310,23 @@ def _create_venv(log, cancel) -> tuple[list[str], Path | None]:
 def _install_deps(python: list[str], uv: Path | None, log, cancel) -> None:
     log("正在安装语音依赖（含 PyTorch，体积较大，请耐心等待）…")
     if uv is not None:
-        cmd = [str(uv), "pip", "install", "--python", python[0], "-U",
-               *_DEPS]
+        base = [str(uv), "pip", "install", "--python", python[0], "-U"]
     else:
-        cmd = python + ["-m", "pip", "install", "-U", "pip", "wheel",
-                        *_DEPS]
-    _run(cmd, log, cancel)
+        base = python + ["-m", "pip", "install", "-U", "pip", "wheel"]
+    last: Exception | None = None
+    for name, index in PIP_INDEXES:
+        log(f"使用{name}：{index}")
+        try:
+            _run(base + ["--index-url", index, *_DEPS], log, cancel,
+                 env=_DEPS_ENV)
+        except InstallCancelled:
+            raise
+        except RuntimeError as exc:
+            last = exc
+            log(f"{name}不可用（{exc}），换下一个源重试。")
+            continue
+        return
+    raise RuntimeError(f"语音依赖安装失败：{last}")
 
 
 def _download_models(python: list[str], log, cancel,

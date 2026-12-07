@@ -117,6 +117,38 @@ def test_install_selected_models_auto_add_runtime(monkeypatch, tmp_path):
     assert not tts_install.model_ready("base")
 
 
+def test_install_deps_falls_back_to_next_index(monkeypatch):
+    """pypi.org 超时时换镜像重试，命令要带超时环境变量。"""
+    calls: list[tuple[list[str], dict]] = []
+
+    def fake_run(cmd, log, cancel, env=None):
+        calls.append((cmd, env or {}))
+        if len(calls) == 1:
+            raise RuntimeError("operation timed out")
+
+    monkeypatch.setattr(tts_install, "_run", fake_run)
+    tts_install._install_deps(
+        ["python"], Path("uv"), lambda _line: None, lambda: False)
+    assert len(calls) == 2
+    assert tts_install.PIP_INDEXES[0][1] in calls[0][0]
+    assert tts_install.PIP_INDEXES[1][1] in calls[1][0]
+    assert calls[0][1]["UV_HTTP_TIMEOUT"] == "120"
+
+
+def test_install_deps_cancel_does_not_fall_back(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, log, cancel, env=None):
+        calls.append(cmd)
+        raise tts_install.InstallCancelled("已取消安装")
+
+    monkeypatch.setattr(tts_install, "_run", fake_run)
+    with pytest.raises(tts_install.InstallCancelled):
+        tts_install._install_deps(
+            ["python"], Path("uv"), lambda _line: None, lambda: True)
+    assert len(calls) == 1
+
+
 def test_ffmpeg_bin_prefers_local_tools_dir(monkeypatch, tmp_path):
     _isolate(monkeypatch, tmp_path)
     monkeypatch.setattr(ffmpeg_install.shutil, "which", lambda _name: None)
