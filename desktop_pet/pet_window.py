@@ -963,6 +963,8 @@ class PetWindow(QWidget):
         """关闭时从同进程宠物组里摘掉，最后一只关掉后停掉共享定时器。"""
         if self._chat_worker is not None:
             self._chat_worker.requestInterruption()
+        # 关闭 / 切换桌宠时立刻掐断朗读，不让旧桌宠把剩下的话读完
+        self._interrupt_voice()
         if self._composer is not None:
             self._composer.close()
             self._composer = None
@@ -2471,7 +2473,7 @@ class PetWindow(QWidget):
         self._hide_bubble()
 
     def _interrupt_voice(self):
-        """左键打断：停掉正在播放的语音并收起回复气泡。"""
+        """打断朗读（左键单击 / 关闭窗口）：停掉语音并收起回复气泡。"""
         worker, self._tts_worker = self._tts_worker, None
         if worker is not None:
             try:

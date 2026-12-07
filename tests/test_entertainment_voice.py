@@ -664,6 +664,37 @@ def test_pet_summon_skips_voice_warm_when_voice_off(monkeypatch):
     assert started == []
 
 
+def test_interrupt_voice_stops_worker_and_clears_state():
+    """打断朗读：停掉播放线程，清空待显示文本与气泡标记。"""
+    import types
+
+    from desktop_pet import pet_window
+
+    stopped: list[int] = []
+
+    class _FakeWorker:
+        def stop(self):
+            stopped.append(1)
+
+    window = types.SimpleNamespace(
+        _tts_worker=_FakeWorker(), _pending_voice_text="你好",
+        _voice_bubble_shown=True)
+    pet_window.PetWindow._interrupt_voice(window)
+    assert stopped == [1]
+    assert window._tts_worker is None
+    assert window._pending_voice_text == ""
+    assert window._voice_bubble_shown is False
+
+
+def test_close_event_interrupts_voice():
+    """关闭 / 切换桌宠走 closeEvent，必须掐断正在播放的朗读。"""
+    src = (Path(__file__).resolve().parents[1]
+           / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
+    body = src.split("def closeEvent(self, event):", 1)[1].split(
+        "def body_rect", 1)[0]
+    assert "self._interrupt_voice()" in body
+
+
 def test_install_steps_are_copyable():
     steps = tts_adapter.install_steps()
     assert steps and all(isinstance(s, str) and s for s in steps)
