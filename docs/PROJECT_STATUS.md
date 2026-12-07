@@ -30,13 +30,14 @@ baseline:
 tests:
   source: "QT_QPA_PLATFORM=offscreen python3 -m pytest -q"
   verified_at: 2026-12-05
-  passed: 862            # 当前工作树全量（离屏，含 GUI 用例；B4 10 + B5 12）
+  measured_at: "668d6de 时点快照（离屏 + 干净 venv）；e87977c 之后未复测"
+  passed: 862            # 668d6de 时点快照（离屏，含 GUI 用例；B4 10 + B5 12）；e87977c 后未复测
   gui_passed: 64         # test_pet_window_mouth.py + test_v032_meeting.py + test_v050_gui.py
-  qtfree_env: "真干净 venv /tmp/petvenv_c1（Python 3.10.12，CI 五包，无 PyQt6；import PyQt6 → ModuleNotFoundError）：MPLBACKEND=Agg 下 830 passed / 9 skipped / 0 failed。9 个 skip 节点：test_pet_window_mouth:17（1）、test_v050_gui:14（1）、test_v032_meeting:469（1）、:535（2）、:559（1）、:583（1）、:776（1）、:827（1）。C-1 已闭合。"
+  qtfree_env: "668d6de 时点：真干净 venv /tmp/petvenv_c1（Python 3.10.12，CI 五包，无 PyQt6；import PyQt6 → ModuleNotFoundError）：MPLBACKEND=Agg 下 830 passed / 9 skipped / 0 failed。9 个 skip 节点：test_pet_window_mouth:17（1）、test_v050_gui:14（1）、test_v032_meeting:469（1）、:535（2）、:559（1）、:583（1）、:776（1）、:827（1）。C-1 在该时点闭合；e87977c 后未复测。"
   fake_pyqt_sim: "v0.5.0 时点 PYTHONPATH 空 PyQt6 包模拟：768 passed / 5 skipped / 2 failed / 2 collection errors；仅解释 skip 记账差异，不作为验收证据"
   skipped_modules: 2     # 干净 venv 下两个模块级 skip：test_pet_window_mouth / test_v050_gui
-  delta_note: "v0.5.2 全量 862；B4 印象层 10 项 + B5 skill 12 项；保护 7 项零 diff"
-  release_receipt: "本地未推送 HEAD 668d6de: 862 passed（离屏）；GUI 64 passed；干净 venv /tmp/petvenv_c1 830/9/0，C-1 已闭合"
+  delta_note: "v0.5.2（668d6de 时点）全量 862；B4 印象层 10 项 + B5 skill 12 项；保护 7 项零 diff"
+  release_receipt: "本地未推送 HEAD 668d6de: 862 passed（离屏）；GUI 64 passed；干净 venv /tmp/petvenv_c1 830/9/0，C-1 当时闭合，后续未复测"
 counts:
   unique_features: 73
   origin_main_reviewed: 41   # 1cfa1d7 已放行范围内
@@ -80,10 +81,11 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 - 功能提交：`15e5b09 feat(memory): 增加印象层四档表达、GHOST 档与本地语义去重`、
   `c506450 feat(skills): 增加可安装可替换的人设与记忆 skill`；文档提交 `668d6de` 独立一批。
 - 测试：`QT_QPA_PLATFORM=offscreen python3 -m pytest -q` → **862 passed**
-  （v0.5.0 基线 796 + 历史批次，本批新增 B4 10 项 / B5 12 项）；
-  GUI 64 passed。真干净 venv `/tmp/petvenv_c1`（Python 3.10.12，CI 五包，
-  无 PyQt6）在 `MPLBACKEND=Agg` 下 **830 passed / 9 skipped / 0 failed**，
-  **C-1 已闭合**（此前的 2 failed 已随节点变为 skip）。
+  （668d6de 时点快照；v0.5.0 基线 796 + 历史批次，本批新增 B4 10 项 / B5 12 项；
+  e87977c 后未复测）；GUI 64 passed。真干净 venv `/tmp/petvenv_c1`（Python 3.10.12，
+  CI 五包，无 PyQt6）在 `MPLBACKEND=Agg` 下 **830 passed / 9 skipped / 0 failed**
+  （同为 668d6de 时点），**C-1 在该时点闭合**（此前的 2 failed 已随节点变为 skip）；
+  e87977c 后未复测。
 - 主要新增：
   - B4 印象层：信任表达四档（`source: code` 查表）、tombstone / GHOST 档、
     本地归一化同义词 + 字符二元组 Jaccard 去重、episodes 语义召回接入 prompt；
@@ -112,9 +114,9 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   口径本期未闭合**。`PYTHONPATH` 注入空 PyQt6 包的模拟为 768 / 5 / 2 +
   2 collection errors，不作为验收证据。
 - HEAD 增量（v0.5.0 tag 之后）：记忆治理 UI 5 项 + v0.5.1 P1/P2/P3 各 2 项，
-  离屏全量 **807 passed**，干净 venv **775 passed / 7 skipped / 2 failed**
-  （7 skipped 仍是 6 条目 / 7 节点；2 failed 仍是 `test_v032_meeting:776/826`）；
-  状态真源以 main HEAD 为准。
+  离屏全量 **807 passed**、干净 venv **775 passed / 7 skipped / 2 failed**
+  （**v0.5.1 历史锚点，沿用未复测**；7 skipped 仍是 6 条目 / 7 节点；
+  2 failed 仍是 `test_v032_meeting:776/826`）；状态真源以 main HEAD 为准。
 - 保护 7 项零 diff（基线自 `ea591d4` 前移至 `v0.4.0`，工作树与
   `v0.4.0..HEAD` 两条 `git diff --name-only` 均为空），`arbiter.py` 零 diff。
 - 主要新增：性格形式层 / 故事层按需注入、记忆 `.raw → 蒸馏 → pending →
@@ -385,16 +387,19 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
    sleepy/sad→half、angry→surprise），AI 输出仍走 `derive_allowed()` 白名单；
    时间轴「半眼」列只写 manifest `half`，不新增状态；
    AI 表情默认不画嘴角弧，避免双嘴。
-7. **测试基线**：v0.5.2 离屏全量为 `862 passed`（GUI 64）；干净 venv
-   `/tmp/petvenv_c1`（无 PyQt6，`MPLBACKEND=Agg`）为 `830 passed / 9 skipped /
-   0 failed`，**C-1 已闭合**。以实际复测为准，复测后同步更新 frontmatter 和 §5。
+7. **测试基线**：v0.5.2 离屏全量为 `862 passed`（GUI 64，668d6de 时点快照）；
+   干净 venv `/tmp/petvenv_c1`（无 PyQt6，`MPLBACKEND=Agg`）为 `830 passed /
+   9 skipped / 0 failed`（同为 668d6de 时点），**C-1 在该时点闭合**；e87977c
+   之后未复测。新基线需在干净工作树固定 commit 重跑离屏与干净 venv 后再立，
+   并以实际复测为准同步更新 frontmatter 和 §5。
 
 ---
 
 ## 5. 机器可读摘要
 
-> 订正（2026-12-05）：baseline 指向本地未推送批次（写作 HEAD `668d6de`，本订正提交后以
-> `git log -1` 为准；领先 `origin/main = b08954c` 共 10 个 commit）；v0.5.0 时点快照与 tag 现值见 `correction_2026_12_04`。
+> 历史快照（2026-12-05）：baseline 指向本地未推送批次（写作 HEAD `668d6de`，本订正提交后以
+> `git log -1` 为准；当时领先 `origin/main = b08954c` 共 10 个 commit）；v0.5.0 时点快照与 tag 现值见 `correction_2026_12_04`。
+> 当前 `origin/main` 已前进，本块仅作 668d6de 时点留痕；新基线待干净工作树重测后另立。
 
 ```json
 {
@@ -403,11 +408,12 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
   "baseline": {"origin_main": "b08954c", "head": "668d6de", "tags": 10, "tags_remote": 10, "worktree": "clean",
                "local_head": "668d6de（本文件订正提交后以 git log -1 为准）", "commits_ahead": 10, "pushed": false},
   "tests": {"source": "QT_QPA_PLATFORM=offscreen python3 -m pytest -q", "verified_at": "2026-12-05",
+            "measured_at": "668d6de 时点快照（离屏 + 干净 venv）；e87977c 后未复测",
             "passed": 862, "gui_passed": 64,
-            "clean_venv": "830 passed / 9 skipped / 0 failed（/tmp/petvenv_c1，Python 3.10.12，无 PyQt6，MPLBACKEND=Agg）",
-            "c1_status": "已闭合：0 failed；9 个 skip 节点为 GUI 模块与既有 PyQt6 依赖用例",
+            "clean_venv": "830 passed / 9 skipped / 0 failed（/tmp/petvenv_c1，Python 3.10.12，无 PyQt6，MPLBACKEND=Agg；668d6de 时点）",
+            "c1_status": "668d6de 时点已闭合：0 failed；9 个 skip 节点为 GUI 模块与既有 PyQt6 依赖用例；e87977c 后未复测",
             "fake_pyqt_sim": "v0.5.0 时点模拟 768 passed / 5 skipped / 2 failed / 2 collection errors；非验收证据",
-            "failed": 0, "skipped_gui_modules": 2, "release_receipt": "本地 HEAD 668d6de: 862 passed（离屏）/ GUI 64；干净 venv 830/9/0"},
+            "failed": 0, "skipped_gui_modules": 2, "release_receipt": "668d6de 时点：862 passed（离屏）/ GUI 64；干净 venv 830/9/0；C-1 当时闭合，后续未复测"},
   "counts": {"unique_features": 73, "origin_main_reviewed": 41,
              "local_unreviewed": 32, "open_tier1": 0,
              "waiting_conditions": 5, "waiting_authorization": 0,

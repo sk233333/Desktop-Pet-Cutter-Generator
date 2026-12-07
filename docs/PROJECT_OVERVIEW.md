@@ -24,8 +24,8 @@
 | 项 | 当前值 |
 |---|---|
 | 分支状态 | 本地领先 `origin/main = b08954c` 共 10 个 commit；**未推送**（HEAD 以 `git log -1` 为准；push 需用户显式授权） |
-| 测试 | `862 passed`（离屏，含 PyQt6 GUI 用例，GUI 64 条） |
-| Qt-free（真干净 venv 实测） | `/tmp/petvenv_c1`（Python 3.10.12，CI 五包，无 PyQt6；`import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下 `830 passed / 9 skipped / 0 failed`；**C-1 已闭合**。9 个 skip 为 GUI 模块与既有 PyQt6 依赖用例，不是失败 |
+| 测试 | `862 passed`（668d6de 时点快照；离屏，含 PyQt6 GUI 用例，GUI 64 条；e87977c 后未复测） |
+| Qt-free（真干净 venv 实测） | `/tmp/petvenv_c1`（Python 3.10.12，CI 五包，无 PyQt6；`import PyQt6` → `ModuleNotFoundError`）在 `MPLBACKEND=Agg` 下 `830 passed / 9 skipped / 0 failed`（668d6de 时点；**C-1 在该时点闭合，e87977c 后未复测**）。9 个 skip 为 GUI 模块与既有 PyQt6 依赖用例，不是失败 |
 | GUI 用例 | 64 条：`tests/test_pet_window_mouth.py` + `tests/test_v032_meeting.py` + `tests/test_v050_gui.py` |
 | 保护文件 | 7 项零 diff（`anim.py`、`arbiter.py`、`manifest_io.py`、`manifest.schema.json`、`effect_table.json`、`expr_state.py`、`.github/workflows/tests.yml`）；`build-exe.yml` / `release-exe.yml` 为已授权新增，不属该基线 |
 | 新增 Python 依赖 | 0 |
@@ -312,8 +312,8 @@ git diff --name-only v0.4.0 -- \
 
 当前回执（v0.5.2 本地批次，2026-12-05 实测；详见 [PROJECT_STATUS.md](PROJECT_STATUS.md)）：
 
-- 离屏全量：`862 passed`（GUI 64）。
-- 真干净 venv `/tmp/petvenv_c1`：`830 passed / 9 skipped / 0 failed`；`import PyQt6` 返回 `ModuleNotFoundError`；**C-1 已闭合**。
+- 离屏全量：`862 passed`（668d6de 时点快照，GUI 64；e87977c 后未复测）。
+- 真干净 venv `/tmp/petvenv_c1`：`830 passed / 9 skipped / 0 failed`（668d6de 时点）；`import PyQt6` 返回 `ModuleNotFoundError`；**C-1 在该时点闭合，e87977c 后未复测**。
 - 9 个 skip 节点：`test_pet_window_mouth:17`（1）、`test_v050_gui:14`（1）、`test_v032_meeting:469`（1）、`:535`（2）、`:559`（1）、`:583`（1）、`:776`（1）、`:827`（1）。
 - 保护 7 项：`git diff --name-only v0.4.0 -- <7 项>` 输出为空；`arbiter.py` 单独 diff 也为空。
 
