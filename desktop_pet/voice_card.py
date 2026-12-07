@@ -476,13 +476,18 @@ def _ffmpeg_to_wav(src: Path) -> Path | None:
     """非 WAV 参考音频用 ffmpeg 转 24k 单声道 wav；没有 ffmpeg 返回 None。"""
     import subprocess
     import tempfile
-    if not shutil.which("ffmpeg"):
+    try:
+        from . import ffmpeg_install
+    except ImportError:
+        import ffmpeg_install
+    exe = ffmpeg_install.ffmpeg_bin()
+    if exe is None:
         return None
     fd, out = tempfile.mkstemp(prefix="pet_ref_", suffix=".wav")
     os.close(fd)
     try:
         result = subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+            [str(exe), "-y", "-loglevel", "error", "-i", str(src),
              "-ac", "1", "-ar", "24000", "-f", "wav", out],
             capture_output=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError):

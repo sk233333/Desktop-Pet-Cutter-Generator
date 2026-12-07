@@ -30,10 +30,16 @@ TARGET_PYTHON = "3.12"
 MIN_PYTHON = (3, 10)
 MAX_PYTHON = (3, 13)                   # 3.13 尚未被 qwen-tts 依赖链验证
 UV_BASE = "https://github.com/astral-sh/uv/releases/latest/download"
+MODEL_NAMES = {
+    "base": "Qwen3-TTS-12Hz-0.6B-Base",
+    "custom": "Qwen3-TTS-12Hz-0.6B-CustomVoice",
+}
 MODELS = (
-    ("Qwen/Qwen3-TTS-12Hz-0.6B-Base", "Qwen3-TTS-12Hz-0.6B-Base"),
-    ("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "Qwen3-TTS-12Hz-0.6B-CustomVoice"),
+    ("Qwen/Qwen3-TTS-12Hz-0.6B-Base", MODEL_NAMES["base"]),
+    ("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", MODEL_NAMES["custom"]),
 )
+# 可单独勾选的安装部件：运行时 / 两个模型；全选即传统的一键安装
+PARTS = ("runtime", "base", "custom")
 SIZE_HINT = ("首次安装需下载约 3–5 GB（独立运行时、PyTorch 和两个语音模型），"
              "请预留约 10 GB 磁盘空间。")
 _DEPS = ("qwen-tts", "soundfile", "modelscope")
@@ -69,6 +75,33 @@ def uv_path() -> Path:
 
 def venv_dir() -> Path:
     return tts_adapter.venv_python().parent.parent
+
+
+def deps_marker() -> Path:
+    """依赖装完后的标记；没有它时用 probe_qwen 兼容旧版安装。"""
+    return venv_dir() / ".deps-ok"
+
+
+def model_dir(kind: str) -> Path:
+    return tts_adapter.models_root() / MODEL_NAMES[kind]
+
+
+def model_ready(kind: str) -> bool:
+    return (model_dir(kind) / "config.json").is_file()
+
+
+def runtime_ready() -> bool:
+    """venv 与依赖是否可用：新装看标记，旧装靠 probe_qwen 兼容。"""
+    if not tts_adapter.venv_python().is_file():
+        return False
+    return deps_marker().is_file() or tts_adapter.probe_qwen()
+
+
+def probe_parts() -> dict[str, bool]:
+    """一键检测：只查本地文件，不联网、不加载模型。"""
+    return {"runtime": runtime_ready(),
+            "base": model_ready("base"),
+            "custom": model_ready("custom")}
 
 
 def _uv_asset() -> str:
@@ -278,11 +311,16 @@ def _install_deps(python: list[str], uv: Path | None, log, cancel) -> None:
     _run(cmd, log, cancel)
 
 
-def _download_models(python: list[str], log, cancel) -> None:
+def _download_models(python: list[str], log, cancel,
+                     kinds: set[str] | None = None) -> None:
+    wanted = set(kinds) if kinds is not None else {"base", "custom"}
     root = tts_adapter.models_root()
     root.mkdir(parents=True, exist_ok=True)
     env = {"MODELSCOPE_CACHE": str(root / ".cache")}
     for repo, name in MODELS:
+        kind = "base" if name == MODEL_NAMES["base"] else "custom"
+        if kind not in wanted:
+            continue
         target = root / name
         if (target / "config.json").is_file():
             log(f"模型已存在：{name}")
@@ -295,17 +333,47 @@ def _download_models(python: list[str], log, cancel) -> None:
             raise RuntimeError(f"模型下载不完整：{target}")
 
 
-def install(log=None, cancel=None) -> None:
-    """完整安装流程；成功返回 None，失败抛异常，取消抛 InstallCancelled。"""
+def install_selected(parts, log=None, cancel=None) -> None:
+    """只安装勾选的部件；模型依赖运行时，缺了会自动补上。"""
     log = log or (lambda _line: None)
     cancel = cancel or (lambda: False)
-    log(SIZE_HINT)
-    python, uv = _create_venv(log, cancel)
-    _install_deps(python, uv, log, cancel)
-    _download_models(python, log, cancel)
-    if not tts_adapter.probe_qwen():
-        raise RuntimeError("安装结束但自检未通过，请查看上面的日志后重试。")
-    log("安装完成，Qwen3-TTS 已就绪。")
+    wanted = {p for p in parts if p in PARTS}
+    if not wanted:
+        raise ValueError("没有选择要安装的部件")
+    models = {p for p in wanted if p in ("base", "custom")}
+    pending = {p for p in models if not model_ready(p)}
+    if pending and not runtime_ready():
+        wanted.add("runtime")
+        log("模型需要语音运行时，已自动一并安装。")
+    log(SIZE_HINT if wanted == set(PARTS)
+        else "开始安装所选工具，下载量取决于勾选的部件。")
+    python = [str(tts_adapter.venv_python())]
+    uv = None
+    if "runtime" in wanted:
+        if runtime_ready():
+            log("语音运行时已就绪，跳过。")
+        else:
+            python, uv = _create_venv(log, cancel)
+            _install_deps(python, uv, log, cancel)
+            marker = deps_marker()
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("ok", encoding="utf-8")
+            log("语音运行时与依赖已就绪。")
+    for kind in sorted(models - pending):
+        log(f"模型已存在：{MODEL_NAMES[kind]}")
+    if pending:
+        _download_models(python, log, cancel, kinds=pending)
+    if "runtime" in wanted and not runtime_ready():
+        raise RuntimeError("运行时自检未通过，请查看上面的日志后重试。")
+    for kind in pending:
+        if not model_ready(kind):
+            raise RuntimeError(f"模型 {MODEL_NAMES[kind]} 下载不完整。")
+    log("所选工具已安装完成。")
+
+
+def install(log=None, cancel=None) -> None:
+    """完整安装流程；成功返回 None，失败抛异常，取消抛 InstallCancelled。"""
+    install_selected(PARTS, log, cancel)
 
 
 def manual_steps() -> list[str]:

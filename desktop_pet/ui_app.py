@@ -1940,6 +1940,296 @@ class AIModelButton(RoundIconButton):
                    Qt.AlignmentFlag.AlignCenter, "AI")
 
 
+class ToolsButton(RoundIconButton):
+    """下载配置：一键检测本机工具，勾选后再下载。"""
+
+    def __init__(self, parent=None):
+        super().__init__(
+            "下载配置：一键检测并勾选下载语音合成 / 音频转换等可选工具",
+            parent)
+
+    def _glyph(self, p: QPainter, c: QPointF, r: float):
+        # 向下箭头 + 底部托盘：下载图标的通用造型
+        pen = QPen(p.pen().color())
+        pen.setWidthF(max(2.0, r * 0.15))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        x, y = c.x(), c.y()
+        p.drawLine(QPointF(x, y - r * 0.44), QPointF(x, y + r * 0.10))
+        p.drawLine(QPointF(x - r * 0.25, y - r * 0.16),
+                   QPointF(x, y + r * 0.11))
+        p.drawLine(QPointF(x + r * 0.25, y - r * 0.16),
+                   QPointF(x, y + r * 0.11))
+        p.drawLine(QPointF(x - r * 0.40, y + r * 0.34),
+                   QPointF(x + r * 0.40, y + r * 0.34))
+
+
+# 下载配置里的工具条目：(键, 名称, 未安装时的说明)
+_TOOL_ITEMS = (
+    ("runtime", "语音运行时与依赖",
+     "Python venv + PyTorch + qwen-tts（约 1–1.5 GB）"),
+    ("custom", "内置音色模型",
+     "CustomVoice，9 个内置音色（约 1–2 GB）"),
+    ("base", "音色克隆模型",
+     "Base，用参考音频克隆音色（约 1–2 GB）"),
+    ("ffmpeg", "ffmpeg 音频转换",
+     "把非 WAV 参考音频转成 24k 单声道（约 40–90 MB）"),
+)
+
+
+class _ToolRow(QFrame):
+    """一行工具：勾选框 + ✓/✗ + 名称与说明。"""
+
+    def __init__(self, key: str, title: str, hint: str, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.hint = hint
+        self.setObjectName("toolRow")
+        self.check = QCheckBox()
+        self.check.setToolTip("勾选后点「下载所选」")
+        self.icon = QLabel("…")
+        self.icon.setFixedWidth(24)
+        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon.setStyleSheet(
+            "font-size:16px;font-weight:700;color:#b9c2d0;")
+        name = QLabel(title)
+        name.setStyleSheet("color:#3e4a5c;font-weight:700;")
+        self.detail = QLabel(hint)
+        self.detail.setStyleSheet("color:#8d99a8;")
+        self.detail.setWordWrap(True)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        text.addWidget(name)
+        text.addWidget(self.detail)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(8)
+        lay.addWidget(self.check)
+        lay.addWidget(self.icon)
+        lay.addLayout(text, 1)
+        self.set_state(False)
+
+    def set_state(self, ready: bool):
+        self.icon.setText("✓" if ready else "✗")
+        self.icon.setStyleSheet(
+            "font-size:16px;font-weight:700;"
+            + ("color:#2e9e83;" if ready else "color:#d0645a;"))
+        self.detail.setText("已安装，可直接使用" if ready else self.hint)
+        self.check.setEnabled(not ready)
+        self.check.setChecked(not ready)
+        self.setStyleSheet(
+            "QFrame#toolRow{background:#f7fdfb;border:2px solid #d9f0e9;"
+            "border-radius:16px;}"
+            if ready else
+            "QFrame#toolRow{background:#fbfeff;border:2px solid #eaf3fb;"
+            "border-radius:16px;}")
+
+
+class _ToolsWorker(QThread):
+    """后台下载勾选的工具，日志逐行回传界面线程。"""
+
+    log = pyqtSignal(str)
+    done = pyqtSignal(bool, str)       # (成功, 给用户看的结果)
+
+    def __init__(self, parts, parent=None):
+        super().__init__(parent)
+        self.parts = list(parts)
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        try:
+            try:
+                from . import ffmpeg_install, tts_install
+            except ImportError:        # 平铺 sys.path
+                import ffmpeg_install
+                import tts_install
+            tts_parts = [p for p in self.parts
+                         if p in ("runtime", "base", "custom")]
+            if tts_parts:
+                tts_install.install_selected(
+                    tts_parts, self.log.emit, lambda: self._cancel)
+            if "ffmpeg" in self.parts:
+                ffmpeg_install.install(self.log.emit, lambda: self._cancel)
+        except Exception as exc:       # noqa: BLE001 —— 后台线程不能抛
+            if self._cancel:
+                self.done.emit(False, "已取消下载。")
+            else:
+                self.done.emit(False, f"{type(exc).__name__}: {exc}")
+            return
+        self.done.emit(True, "所选工具已安装完成。")
+
+
+class ToolsDialog(QDialog):
+    """下载配置：一键检测，每项显示 ✓/✗，勾选后只下载所需工具。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("下载配置")
+        self.resize(680, 580)
+        self.setMinimumSize(560, 460)
+        self.setSizeGripEnabled(True)
+        self.setStyleSheet(PANEL_QSS)
+        self._worker = None
+        self._ok = False
+
+        tip = QLabel(
+            "点「一键检测」查看本机缺哪些工具；勾选后点「下载所选」，"
+            "只会下载选中的部分。模型依赖语音运行时，缺了会自动补齐。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#7b8798;")
+
+        self.rows: dict[str, _ToolRow] = {}
+        rows_box = QVBoxLayout()
+        rows_box.setSpacing(8)
+        for key, title, hint in _TOOL_ITEMS:
+            row = _ToolRow(key, title, hint)
+            row.check.toggled.connect(self._sync_start)
+            self.rows[key] = row
+            rows_box.addWidget(row)
+
+        self.btn_detect = QPushButton("一键检测")
+        self.btn_detect.clicked.connect(self._detect)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("color:#7b8798;")
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setMaximumBlockCount(2000)
+        self.view.setPlaceholderText("下载进度会显示在这里…")
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)   # 不确定进度：只表示正在忙
+        self.progress.setVisible(False)
+        self.btn_start = QPushButton("下载所选")
+        self.btn_start.setObjectName("primary")
+        self.btn_start.clicked.connect(self._on_start)
+        self.btn_close = QPushButton("关闭")
+        self.btn_close.clicked.connect(self._on_close)
+
+        top = QHBoxLayout()
+        top.addWidget(tip, 1)
+        top.addWidget(self.btn_detect)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.btn_start)
+        bottom.addWidget(self.btn_close)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(10)
+        lay.addLayout(top)
+        lay.addLayout(rows_box)
+        lay.addWidget(self.view, 1)
+        lay.addWidget(self.progress)
+        lay.addLayout(bottom)
+        self._detect()
+
+    def _detect(self, report: bool = True):
+        try:
+            try:
+                from . import ffmpeg_install, tts_install
+            except ImportError:        # 平铺 sys.path
+                import ffmpeg_install
+                import tts_install
+            state = dict(tts_install.probe_parts())
+            state["ffmpeg"] = ffmpeg_install.ffmpeg_ready()
+        except Exception as exc:       # noqa: BLE001 —— 检测失败也要给提示
+            if report:
+                self.status.setText(f"检测失败：{type(exc).__name__}: {exc}")
+                self.status.setStyleSheet("color:#c0392b;")
+            return
+        for key, row in self.rows.items():
+            row.set_state(bool(state.get(key)))
+        if report:
+            missing = [key for key, ok in state.items() if not ok]
+            self.status.setStyleSheet(
+                "color:#2e7d32;" if not missing else "color:#7b8798;")
+            self.status.setText(
+                "检测完成：全部就绪。" if not missing
+                else f"检测完成：{len(missing)} 项缺失，已默认勾选。")
+        self._sync_start()
+
+    def _selected(self) -> list[str]:
+        return [key for key, row in self.rows.items()
+                if row.check.isEnabled() and row.check.isChecked()]
+
+    def _sync_start(self, *_):
+        if self._worker is None:
+            self.btn_start.setEnabled(bool(self._selected()))
+
+    def _on_start(self):
+        if self._worker is not None:
+            self._worker.cancel()
+            self.btn_start.setEnabled(False)
+            self.btn_start.setText("取消中…")
+            self.status.setText("正在停止下载…")
+            return
+        parts = self._selected()
+        if not parts:
+            self.status.setText("请先勾选要下载的工具。")
+            self.status.setStyleSheet("color:#c0392b;")
+            return
+        self.view.clear()
+        self._ok = False
+        self.progress.setVisible(True)
+        self.btn_detect.setEnabled(False)
+        self.btn_close.setEnabled(False)
+        for row in self.rows.values():
+            row.check.setEnabled(False)
+        self.btn_start.setText("取消下载")
+        self.status.setText("下载中，请保持网络连接…")
+        self.status.setStyleSheet("color:#7b8798;")
+        worker = _ToolsWorker(parts, self)
+        worker.log.connect(self.view.appendPlainText)
+        worker.done.connect(self._on_done)
+        worker.finished.connect(self._on_finished)
+        self._worker = worker
+        worker.start()
+
+    def _on_done(self, ok: bool, message: str):
+        self._ok = bool(ok)
+        self.status.setText(message)
+        self.status.setStyleSheet(
+            "color:#2e7d32;" if ok else "color:#c0392b;")
+
+    def _on_finished(self):
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self.progress.setVisible(False)
+        self.btn_detect.setEnabled(True)
+        self.btn_close.setEnabled(True)
+        self.btn_start.setText("下载所选")
+        if self._ok:
+            self._detect()
+            self.status.setText("所选工具已安装完成。")
+            self.status.setStyleSheet("color:#2e7d32;")
+        else:
+            self._detect(report=False)  # 保留失败 / 取消原因
+
+    def _on_close(self):
+        if self._worker is not None:
+            self.status.setText("下载尚未结束，请先取消。")
+            return
+        self.accept()
+
+    def reject(self):
+        if self._worker is not None:
+            self.status.setText("下载尚未结束，请先取消。")
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self._worker is not None:
+            self.status.setText("下载尚未结束，请先取消。")
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+
 def make_empty_state(text: str, hint: str = "") -> QWidget:
     """空状态引导：小猫插画 + 一行说明，别堆元素抢信息。"""
     box = QWidget()
@@ -5578,6 +5868,9 @@ class LaunchUI(QWidget):
         head.addWidget(self.step_label, 1)
         # 三步说明仍可随时按 F1 打开，顶部不再占用一个按钮
         # 输出参数收进齿轮：主界面只留步骤和预览
+        self.btn_tools = ToolsButton()
+        self.btn_tools.clicked.connect(self._open_tools)
+        head.addWidget(self.btn_tools, 0, Qt.AlignmentFlag.AlignTop)
         self.btn_ai_model = AIModelButton()
         self.btn_ai_model.clicked.connect(self._open_ai_panel)
         head.addWidget(self.btn_ai_model, 0, Qt.AlignmentFlag.AlignTop)
@@ -6345,6 +6638,18 @@ class LaunchUI(QWidget):
         self._closing = False
         self._sync_pet_visibility()
         super().closeEvent(event)
+
+    def _open_tools(self):
+        """下载配置：一键检测并勾选下载可选工具（语音合成 / ffmpeg）。"""
+        old = getattr(self, "_tools_panel", None)
+        if old is not None and self._dialog_alive(old) and old.isVisible():
+            old.raise_()
+            old.activateWindow()
+            return
+        dlg = ToolsDialog(self)
+        self._tools_panel = dlg
+        dlg.destroyed.connect(lambda *_: setattr(self, "_tools_panel", None))
+        self._show_tool_dialog(dlg)
 
     def _open_ai_panel(self):
         """AI 图标：对话、模型接口、开关与工具集中入口。"""

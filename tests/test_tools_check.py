@@ -1,0 +1,152 @@
+"""下载配置：工具检测与按部件安装的离线单测。"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "desktop_pet") not in sys.path:
+    sys.path.insert(0, str(ROOT / "desktop_pet"))
+
+import pytest  # noqa: E402
+
+import ffmpeg_install  # noqa: E402
+import tts_adapter  # noqa: E402
+import tts_install  # noqa: E402
+
+
+def _isolate(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(tmp_path / "venv"))
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_MODELS", str(tmp_path / "models"))
+    monkeypatch.setenv("DESKTOP_PET_TTS_TOOLS", str(tmp_path / "tools"))
+
+
+def _fake_python() -> Path:
+    python = tts_adapter.venv_python()
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("", encoding="utf-8")
+    return python
+
+
+def _mark_runtime():
+    _fake_python()
+    marker = tts_install.deps_marker()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("ok", encoding="utf-8")
+
+
+def _mark_model(kind: str):
+    target = tts_install.model_dir(kind)
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "config.json").write_text("{}", encoding="utf-8")
+
+
+def test_probe_parts_reports_local_files(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    assert tts_install.probe_parts() == {
+        "runtime": False, "base": False, "custom": False}
+    _mark_runtime()
+    _mark_model("base")
+    assert tts_install.probe_parts() == {
+        "runtime": True, "base": True, "custom": False}
+
+
+def test_install_selected_skips_ready_parts(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    _mark_runtime()
+    _mark_model("custom")
+    calls: list[str] = []
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("已就绪的部件不应再次下载")
+
+    monkeypatch.setattr(tts_install, "_create_venv", boom)
+    monkeypatch.setattr(tts_install, "_install_deps", boom)
+    monkeypatch.setattr(tts_install, "_download_models", boom)
+    logs: list[str] = []
+    tts_install.install_selected(["runtime", "custom"], logs.append)
+    assert any("跳过" in line for line in logs)
+    assert any("已存在" in line for line in logs)
+
+
+def test_install_selected_runtime_only(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    seen: list[str] = []
+
+    def create_venv(log, cancel):
+        log("建 venv")
+        return [str(_fake_python())], None
+
+    def install_deps(python, uv, log, cancel):
+        seen.append("deps")
+
+    def no_models(*_args, **_kwargs):
+        raise AssertionError("只选运行时不应下载模型")
+
+    monkeypatch.setattr(tts_install, "_create_venv", create_venv)
+    monkeypatch.setattr(tts_install, "_install_deps", install_deps)
+    monkeypatch.setattr(tts_install, "_download_models", no_models)
+    tts_install.install_selected(["runtime"], lambda _line: None)
+    assert seen == ["deps"]
+    assert tts_install.runtime_ready()
+    assert tts_install.deps_marker().is_file()
+
+
+def test_install_selected_models_auto_add_runtime(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    created: list[str] = []
+
+    def create_venv(log, cancel):
+        created.append("venv")
+        return [str(_fake_python())], None
+
+    def download_models(python, log, cancel, kinds=None):
+        created.append(f"models:{','.join(sorted(kinds or []))}")
+        for kind in kinds or ():
+            _mark_model(kind)
+
+    monkeypatch.setattr(tts_install, "_create_venv", create_venv)
+    monkeypatch.setattr(tts_install, "_install_deps",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(tts_install, "_download_models", download_models)
+    tts_install.install_selected(["custom"], lambda _line: None)
+    assert created == ["venv", "models:custom"]
+    assert tts_install.model_ready("custom")
+    assert not tts_install.model_ready("base")
+
+
+def test_ffmpeg_bin_prefers_local_tools_dir(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(ffmpeg_install.shutil, "which", lambda _name: None)
+    assert ffmpeg_install.ffmpeg_bin() is None
+    local = ffmpeg_install.install_dir() / ffmpeg_install.ffmpeg_name()
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text("", encoding="utf-8")
+    assert ffmpeg_install.ffmpeg_bin() == local
+    assert ffmpeg_install.ffmpeg_ready()
+
+
+def test_tools_dialog_marks_ready_and_missing(monkeypatch):
+    pytest.importorskip("PyQt6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    import ui_app
+
+    monkeypatch.setattr(tts_install, "probe_parts", lambda: {
+        "runtime": True, "base": False, "custom": False})
+    monkeypatch.setattr(ffmpeg_install, "ffmpeg_ready", lambda: False)
+
+    btn = ui_app.ToolsButton()
+    assert "下载配置" in btn.toolTip()
+
+    dlg = ui_app.ToolsDialog(None)
+    assert dlg.rows["runtime"].icon.text() == "✓"
+    assert dlg.rows["base"].icon.text() == "✗"
+    assert not dlg.rows["runtime"].check.isEnabled()
+    assert dlg.rows["base"].check.isChecked()
+    assert dlg._selected() == ["custom", "base", "ffmpeg"]
+    dlg.deleteLater()

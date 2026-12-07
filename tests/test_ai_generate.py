@@ -51,7 +51,7 @@ GUI_TEST = "test_pet_window_mouth.py"
 # v0.3.2 的会议面板接线守卫在函数内 import QCoreApplication，同样属于 GUI 测试；
 # 白名单显式列出，避免模块级扫描把纯逻辑测试也一起跳过。
 GUI_TESTS = {GUI_TEST, "test_v032_meeting.py", "test_v050_gui.py",
-             "test_pet_landing.py"}
+             "test_pet_landing.py", "test_tools_check.py"}
 
 
 def _req(size=(8, 8), body=b"x") -> AIGenRequest:
