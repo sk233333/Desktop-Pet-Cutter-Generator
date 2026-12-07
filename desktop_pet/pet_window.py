@@ -28,14 +28,16 @@
 操作：左键拖动/单击，滚轮缩放（保持脚底位置）；双击暂停；
 右键菜单里的「动画」子菜单可暂停、开关眨眼/视线/落地/头发、调摆动幅度与漂移方向；
 底部的「关闭桌宠」只关这一只；滚轮缩放。
-注意：Wayland 合成器不允许客户端定位窗口，惯性/落地回弹/自由摆放都无法生效。
+注意：Wayland 合成器不允许客户端定位窗口，惯性/落地回弹/自由摆放都无法生效；
+Wayland 协议也没有 always-on-top，窗口层级由合成器决定，桌宠无法保证永远不被遮挡。
 启动时会自动改走 XWayland（xcb）；如需保留原生 Wayland，显式设置
-QT_QPA_PLATFORM=wayland（此时拖动退回系统级移动，没有落地回弹）。
+QT_QPA_PLATFORM=wayland（此时拖动退回系统级移动，没有落地回弹，也不保证置顶）。
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import os
@@ -189,6 +191,148 @@ def win32_keep_topmost(hwnd: int) -> bool:
         return True
     except Exception:
         return False
+
+
+_X11 = None
+_X11_READY = False
+
+
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [("b", ctypes.c_char * 20),
+                ("s", ctypes.c_short * 10),
+                ("l", ctypes.c_long * 5)]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int),
+                ("serial", ctypes.c_ulong),
+                ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p),
+                ("window", ctypes.c_ulong),
+                ("message_type", ctypes.c_ulong),
+                ("format", ctypes.c_int),
+                ("data", _XClientMessageData)]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [("type", ctypes.c_int),
+                ("xclient", _XClientMessageEvent),
+                ("pad", ctypes.c_long * 24)]
+
+
+def _x11_lib():
+    """libX11 句柄（带参数类型）；非 Linux 或加载失败返回 None。"""
+    global _X11, _X11_READY
+    if not _X11_READY:
+        _X11_READY = True
+        if sys.platform.startswith("linux"):
+            try:
+                x = ctypes.CDLL("libX11.so.6")
+                x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+                x.XOpenDisplay.restype = ctypes.c_void_p
+                x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+                x.XCloseDisplay.restype = ctypes.c_int
+                x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+                x.XDefaultRootWindow.restype = ctypes.c_ulong
+                x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                          ctypes.c_int]
+                x.XInternAtom.restype = ctypes.c_ulong
+                x.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                         ctypes.c_int, ctypes.c_long,
+                                         ctypes.c_void_p]
+                x.XSendEvent.restype = ctypes.c_int
+                x.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+                x.XRaiseWindow.restype = ctypes.c_int
+                x.XGetWindowProperty.argtypes = [
+                    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+                    ctypes.c_long, ctypes.c_long, ctypes.c_int,
+                    ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_ulong),
+                    ctypes.POINTER(ctypes.c_ulong),
+                    ctypes.POINTER(ctypes.c_void_p)]
+                x.XGetWindowProperty.restype = ctypes.c_int
+                x.XFree.argtypes = [ctypes.c_void_p]
+                x.XFree.restype = ctypes.c_int
+                x.XFlush.argtypes = [ctypes.c_void_p]
+                x.XFlush.restype = ctypes.c_int
+                _X11 = x
+            except Exception:
+                _X11 = None
+    return _X11
+
+
+def _x11_has_state(x, dpy, win: int, state_atom: int, want_atom: int) -> bool:
+    """窗口的 ``_NET_WM_STATE`` 里是否已经有 ``want_atom``。"""
+    actual_type = ctypes.c_ulong()
+    actual_format = ctypes.c_int()
+    nitems = ctypes.c_ulong()
+    bytes_after = ctypes.c_ulong()
+    prop = ctypes.c_void_p()
+    XA_ATOM = 4
+    try:
+        status = x.XGetWindowProperty(
+            dpy, win, state_atom, 0, 32, 0, XA_ATOM,
+            ctypes.byref(actual_type), ctypes.byref(actual_format),
+            ctypes.byref(nitems), ctypes.byref(bytes_after),
+            ctypes.byref(prop))
+        if status != 0 or not prop.value or actual_format.value != 32:
+            return False
+        arr = ctypes.cast(prop, ctypes.POINTER(ctypes.c_ulong))
+        return any(arr[i] == want_atom for i in range(nitems.value))
+    except Exception:
+        return False
+    finally:
+        if prop.value:
+            try:
+                x.XFree(prop)
+            except Exception:
+                pass
+
+
+def x11_keep_topmost(win_id: int) -> bool:
+    """Linux/X11：重新声明 ``_NET_WM_STATE_ABOVE`` 并抬升窗口，返回是否成功。
+
+    Windows 有 ``win32_keep_topmost``；X11 下 Qt 的 ``WindowStaysOnTopHint``
+    只在窗口映射时写入一次 above 状态，窗口管理器重启、全屏窗口出现或
+    hide/show 之后可能丢掉这一层，只调 ``raise_()`` 不会再声明 above。
+    这里每轮检查属性，缺了就补发 EWMH 请求；仅在 xcb（含 XWayland）下使用。
+    """
+    x = _x11_lib()
+    if x is None or not win_id:
+        return False
+    dpy = x.XOpenDisplay(None)
+    if not dpy:
+        return False
+    try:
+        root = x.XDefaultRootWindow(dpy)
+        state_atom = x.XInternAtom(dpy, b"_NET_WM_STATE", False)
+        above_atom = x.XInternAtom(dpy, b"_NET_WM_STATE_ABOVE", False)
+        if not state_atom or not above_atom:
+            return False
+        if not _x11_has_state(x, dpy, win_id, state_atom, above_atom):
+            ev = _XEvent()
+            ev.xclient.type = 33          # ClientMessage
+            ev.xclient.send_event = 1
+            ev.xclient.display = dpy
+            ev.xclient.window = win_id
+            ev.xclient.message_type = state_atom
+            ev.xclient.format = 32
+            ev.xclient.data.l[0] = 1      # _NET_WM_STATE_ADD
+            ev.xclient.data.l[1] = above_atom
+            ev.xclient.data.l[2] = 0
+            ev.xclient.data.l[3] = 1      # source: normal application
+            ev.xclient.data.l[4] = 0
+            x.XSendEvent(dpy, root, 0,
+                         1 << 20 | 1 << 19,   # SubstructureRedirect|Notify
+                         ctypes.byref(ev))
+        x.XRaiseWindow(dpy, win_id)
+        x.XFlush(dpy)
+        return True
+    except Exception:
+        return False
+    finally:
+        x.XCloseDisplay(dpy)
 
 
 def prefer_xcb():
@@ -591,7 +735,8 @@ class PetWindow(QWidget):
         self._pointer = None          # 最近一次鼠标事件位置（Wayland 用）
         self.setMouseTracking(True)
         # 置顶兜底：桌宠偶尔会被后开的普通窗口盖住（Windows 上最常见）。
-        # 定时检查，只有真的被普通窗口压住时才重新置顶；不抢焦点。
+        # 定时检查；Windows 只在真的被普通窗口压住时才重新置顶，
+        # Linux/xcb 会补发 above 状态并抬升；都不抢焦点。
         self._top_guard = QTimer(self)
         self._top_guard.setInterval(1200)
         self._top_guard.timeout.connect(self._assert_topmost)
@@ -878,7 +1023,8 @@ class PetWindow(QWidget):
 
         Windows 用 ``win32_keep_topmost`` 判断「置顶位是否丢失 / 上方是否
         压着非置顶窗口」，只有真被盖住才 SetWindowPos，不打断气泡、输入框
-        和其他置顶窗口的层级；其他平台用不抢焦点的 ``raise_()`` 兜底。
+        和其他置顶窗口的层级；Linux/xcb 用 ``x11_keep_topmost`` 补发
+        ``_NET_WM_STATE_ABOVE`` 再抬升；其余平台退回不抢焦点的 ``raise_()``。
         重新抬升后把这只桌宠自己的气泡 / token / 输入框再抬回来，
         免得它们被宠物本体挡住。
         """
@@ -893,6 +1039,10 @@ class PetWindow(QWidget):
         if sys.platform == "win32":
             if not win32_keep_topmost(int(self.winId())):
                 return
+        elif (sys.platform.startswith("linux")
+              and QGuiApplication.platformName() == "xcb"
+              and x11_keep_topmost(int(self.winId()))):
+            pass
         else:
             self.raise_()
         for w in (getattr(self, "_bubble_lbl", None),

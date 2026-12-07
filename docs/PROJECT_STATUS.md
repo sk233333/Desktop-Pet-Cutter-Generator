@@ -333,7 +333,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 | WF-007 | P1-8 修订号纳入 `_pet_key` | 会退回重建卡顿 |
 | WF-008 | 云办公自动执行 / 确认结果回传 | Q4a 裁定不回传 |
 | WF-009 | AI 自由生成新状态名 | 动 STATES 需单独边界 + 显式授权 |
-| WF-010 | 原生 Wayland 精确定位 | 协议不允许客户端摆窗口；XWayland 已规避 |
+| WF-010 | 原生 Wayland 精确定位 / 严格置顶 | 协议不允许客户端摆窗口，也没有 always-on-top；XWayland 已规避 |
 
 ---
 
@@ -341,7 +341,7 @@ generated_by: ["pytest -q", "PYTHONPATH 屏蔽 PyQt6 的 pytest", "git rev-parse
 
 | id | 严重度 | 区域 | 现象 | 规避 / 说明 | 文件 |
 |---|---|---|---|---|---|
-| ISSUE-001 | medium | 平台 | 原生 Wayland 下窗口不能定位，惯性/落地回弹失效 | 启动自动切 xcb；显式 wayland 则无回弹 | `pet_window.py` |
+| ISSUE-001 | medium | 平台 | 原生 Wayland 下窗口不能定位，也没有 always-on-top：惯性/落地回弹失效，置顶不保证 | 启动自动切 xcb 并按 `_NET_WM_STATE_ABOVE` 复核；显式 wayland 则无回弹、不保证置顶 | `pet_window.py` |
 | ISSUE-002 | low | 运行时 | 矩形命中区，透明角落也能拖动 | 设计如此，未做逐像素命中 | `pet_window.py` |
 | ISSUE-003 | medium | 素材 | 浅色瞳孔 / 刘海遮挡 / 侧脸时自动眨眼检测失败 | 手工多边形眼眶或关眨眼 | `anim.py`, `ui_app.py` |
 | ISSUE-004 | low | 素材 | 无 `pymatting` 时半透明发丝偏硬 | 安装可选依赖或先精修 | `cutout_to_pet.py` |

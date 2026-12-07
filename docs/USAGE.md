@@ -895,6 +895,12 @@ mask 会按最近邻随裁边/缩放搬到素材分辨率，文件名写进 `eye
 - 眼睛这个尺度上 SAM 的点提示常把睫毛/眼线/泪痣当成一只眼，所以眼眶改为手工多边形（不跑 SAM）；多边形小于 3 个顶点时不会生成 mask
 - 窗口是矩形命中区，完全透明的角落也会响应拖动；Wayland 合成器不允许客户端定位窗口，
   启动时会自动改走 XWayland（xcb）以保留拖动甩动/落地回弹；`QT_QPA_PLATFORM=wayland` 可强制原生 Wayland（此时无落地回弹）
+- **原生 Wayland 无法严格置顶**：Wayland 协议没有 always-on-top，窗口层级由合成器决定，
+  客户端只能提出请求，不能像 X11 的 `_NET_WM_STATE_ABOVE` 那样强制留在最上层。默认启动
+  已自动切到 XWayland（xcb），桌宠会每 1.2 秒检查并补发置顶状态，普通窗口和同样置顶的
+  窗口都能保持在其下方；显式设置 `QT_QPA_PLATFORM=wayland` 后只剩 `raise_()` 兜底，
+  不保证不被遮挡。独占全屏应用（游戏、DRM 全屏视频）在 X11 / Wayland 下都会盖住桌宠，
+  这是系统级限制
 - `launch.py` 默认用 SAM；权重缺失或手动 `--engine grabcut` 时适合纯色/简单背景，复杂背景、发丝与半透明边缘仍建议先用 `image_assist.py` 抠图再转素材
 
 ---
