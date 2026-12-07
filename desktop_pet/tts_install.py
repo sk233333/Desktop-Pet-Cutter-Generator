@@ -209,10 +209,11 @@ def ensure_uv(log, cancel) -> Path:
     return target
 
 
-def _run(cmd: list[str], log, cancel, env: dict | None = None) -> None:
+def _run(cmd: list[str], log, cancel, env: dict | None = None,
+         cwd: str | None = None) -> None:
     """跑一条外部命令并把输出逐行转给日志；可被 cancel 终止。"""
     log("$ " + " ".join(cmd))
-    merged = dict(os.environ)
+    merged = tts_adapter.subprocess_env()
     merged.setdefault("PYTHONIOENCODING", "utf-8")
     merged.setdefault("PYTHONUTF8", "1")
     if env:
@@ -221,7 +222,7 @@ def _run(cmd: list[str], log, cancel, env: dict | None = None) -> None:
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
-            errors="replace", bufsize=1, env=merged,
+            errors="replace", bufsize=1, env=merged, cwd=cwd,
             creationflags=_no_window())
     except FileNotFoundError as exc:
         raise RuntimeError(f"找不到命令：{cmd[0]}") from exc
@@ -346,7 +347,7 @@ def _download_models(python: list[str], log, cancel,
         log(f"正在下载模型 {name}（约 1–2 GB）…")
         code = ("from modelscope import snapshot_download; "
                 f"snapshot_download({repo!r}, local_dir={str(target)!r})")
-        _run(python + ["-c", code], log, cancel, env=env)
+        _run(python + ["-c", code], log, cancel, env=env, cwd=str(root))
         if not (target / "config.json").is_file():
             raise RuntimeError(f"模型下载不完整：{target}")
 

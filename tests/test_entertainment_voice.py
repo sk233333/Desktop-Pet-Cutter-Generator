@@ -702,8 +702,9 @@ def test_install_steps_are_copyable():
 
 
 def test_windows_venv_and_frozen_worker_paths(monkeypatch, tmp_path):
-    """Windows 的 venv 在 Scripts/，冻结包的 worker 在 _MEIPASS 根目录。"""
+    """Windows 的 venv 在 Scripts/；冻结包的 worker 要拷出 _MEIPASS 再跑。"""
     monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(tmp_path / "venv"))
+    monkeypatch.setenv("DESKTOP_PET_TTS_TOOLS", str(tmp_path / "tools"))
     monkeypatch.setattr(tts_adapter.sys, "platform", "win32")
     assert (tts_adapter.venv_python()
             == tmp_path / "venv" / "Scripts" / "python.exe")
@@ -712,7 +713,9 @@ def test_windows_venv_and_frozen_worker_paths(monkeypatch, tmp_path):
     worker.write_text("# worker", encoding="utf-8")
     monkeypatch.setattr(
         tts_adapter.sys, "_MEIPASS", str(worker.parent), raising=False)
-    assert tts_adapter.worker_script() == worker
+    copied = tts_adapter.worker_script()
+    assert copied == tmp_path / "tools" / "qwen_tts_worker.py"
+    assert copied.read_text(encoding="utf-8") == "# worker"
 
 
 def test_windows_one_click_install_plan(monkeypatch, tmp_path):

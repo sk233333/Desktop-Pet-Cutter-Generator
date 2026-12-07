@@ -207,13 +207,43 @@ def venv_python() -> Path:
 
 
 def worker_script() -> Path:
-    """冻结包里 worker 由 PyInstaller ``--add-data`` 放在包根目录。"""
+    """冻结包里 worker 由 PyInstaller ``--add-data`` 放在包根目录。
+
+    包根目录里有打包用的 Python 3.11 扩展模块（python311.dll、numpy 等），
+    用 3.12 的隔离 venv 直接跑那里的脚本会把这些模块加进 ``sys.path``，
+    报「Module use of python311.dll conflicts」。所以先拷到数据目录再跑。
+    """
     frozen_root = getattr(sys, "_MEIPASS", "")
     if frozen_root:
-        candidate = Path(frozen_root) / "qwen_tts_worker.py"
-        if candidate.is_file():
-            return candidate
+        source = Path(frozen_root) / "qwen_tts_worker.py"
+        if source.is_file():
+            tools = Path(os.environ.get(
+                "DESKTOP_PET_TTS_TOOLS", _data_home() / "tools")).expanduser()
+            target = tools / "qwen_tts_worker.py"
+            try:
+                data = source.read_bytes()
+                if not target.is_file() or target.read_bytes() != data:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                return target
+            except OSError:
+                pass
+        return source
     return Path(__file__).resolve().parent / "qwen_tts_worker.py"
+
+
+# 冻结包的启动器会把这些变量指向 _MEIPASS，传给独立 venv 的解释器会让它
+# 加载包内的 python311.dll，必须剥掉。
+_ENV_DROP = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONEXECUTABLE")
+
+
+def subprocess_env(extra: dict | None = None) -> dict[str, str]:
+    """外部 Python / uv 子进程的环境变量：去掉冻结包注入的 Python 路径。"""
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in _ENV_DROP}
+    if extra:
+        env.update(extra)
+    return env
 
 
 def models_root() -> Path:
@@ -255,7 +285,7 @@ class _WorkerClient:
             raise RuntimeError(f"Qwen3-TTS venv 不存在：{python}")
         if not script.is_file():
             raise RuntimeError(f"缺少合成子进程：{script}")
-        env = dict(os.environ)
+        env = subprocess_env()
         env.setdefault("DESKTOP_PET_QWEN_TTS_MODELS", str(models_root()))
         env.setdefault("PYTHONIOENCODING", "utf-8")
         flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)

@@ -117,6 +117,30 @@ def test_install_selected_models_auto_add_runtime(monkeypatch, tmp_path):
     assert not tts_install.model_ready("base")
 
 
+def test_worker_script_copied_out_of_frozen_bundle(monkeypatch, tmp_path):
+    """冻结包里的 worker 要拷出 _MEIPASS，避免 3.12 解释器加载包内 3.11 模块。"""
+    frozen = tmp_path / "bundle"
+    frozen.mkdir()
+    source = frozen / "qwen_tts_worker.py"
+    source.write_text("print('worker')\n", encoding="utf-8")
+    monkeypatch.setenv("DESKTOP_PET_TTS_TOOLS", str(tmp_path / "tools"))
+    monkeypatch.setattr(sys, "_MEIPASS", str(frozen), raising=False)
+
+    path = tts_adapter.worker_script()
+    assert path == tmp_path / "tools" / "qwen_tts_worker.py"
+    assert path.read_text(encoding="utf-8") == "print('worker')\n"
+    assert tts_adapter.worker_script() == path       # 内容一致时不重复覆盖
+
+
+def test_subprocess_env_drops_frozen_python_paths(monkeypatch):
+    monkeypatch.setenv("PYTHONHOME", "/bundle")
+    monkeypatch.setenv("PYTHONPATH", "/bundle")
+    env = tts_adapter.subprocess_env({"DESKTOP_PET_QWEN_TTS_MODELS": "/m"})
+    assert "PYTHONHOME" not in env
+    assert "PYTHONPATH" not in env
+    assert env["DESKTOP_PET_QWEN_TTS_MODELS"] == "/m"
+
+
 def test_install_deps_falls_back_to_next_index(monkeypatch):
     """pypi.org 超时时换镜像重试，命令要带超时环境变量。"""
     calls: list[tuple[list[str], dict]] = []
