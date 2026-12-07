@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
-import select
 import shutil
 import subprocess
 import sys
@@ -198,12 +198,21 @@ def _data_home() -> Path:
 
 
 def venv_python() -> Path:
-    return Path(os.environ.get(
+    root = Path(os.environ.get(
         "DESKTOP_PET_QWEN_TTS_VENV",
-        _data_home() / "qwen3tts-venv")).expanduser() / "bin" / "python"
+        _data_home() / "qwen3tts-venv")).expanduser()
+    if sys.platform == "win32":
+        return root / "Scripts" / "python.exe"
+    return root / "bin" / "python"
 
 
 def worker_script() -> Path:
+    """冻结包里 worker 由 PyInstaller ``--add-data`` 放在包根目录。"""
+    frozen_root = getattr(sys, "_MEIPASS", "")
+    if frozen_root:
+        candidate = Path(frozen_root) / "qwen_tts_worker.py"
+        if candidate.is_file():
+            return candidate
     return Path(__file__).resolve().parent / "qwen_tts_worker.py"
 
 
@@ -235,7 +244,7 @@ class _WorkerClient:
     def __init__(self):
         self._lock = threading.Lock()
         self._proc = None
-        self._buffer = b""
+        self._lines: queue.Queue = queue.Queue()
 
     def _ensure(self) -> subprocess.Popen:
         if self._proc is not None and self._proc.poll() is None:
@@ -249,29 +258,38 @@ class _WorkerClient:
         env = dict(os.environ)
         env.setdefault("DESKTOP_PET_QWEN_TTS_MODELS", str(models_root()))
         env.setdefault("PYTHONIOENCODING", "utf-8")
-        self._buffer = b""
+        flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                 if sys.platform == "win32" else 0)
+        self._lines = queue.Queue()
         self._proc = subprocess.Popen(
             [str(python), "-u", str(script)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, cwd=str(script.parent), env=env)
+            stderr=subprocess.DEVNULL, cwd=str(script.parent), env=env,
+            creationflags=flags)
+        # 用读线程而不是 select：Windows 的 select 只支持 socket，不能读管道
+        threading.Thread(target=self._pump, args=(self._proc,),
+                         daemon=True).start()
         return self._proc
 
+    def _pump(self, proc: subprocess.Popen) -> None:
+        try:
+            for raw in proc.stdout:
+                self._lines.put(
+                    raw.decode("utf-8", "replace").rstrip("\r\n"))
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._lines.put(None)
+
     def _read_line(self, timeout: float) -> dict:
-        deadline = time.time() + timeout
-        fd = self._proc.stdout.fileno()
-        while b"\n" not in self._buffer:
-            remain = deadline - time.time()
-            if remain <= 0:
-                raise TimeoutError(f"Qwen3-TTS 合成超时（{timeout:.0f}s）")
-            ready, _, _ = select.select([fd], [], [], remain)
-            if not ready:
-                raise TimeoutError(f"Qwen3-TTS 合成超时（{timeout:.0f}s）")
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                raise RuntimeError("Qwen3-TTS 子进程已退出")
-            self._buffer += chunk
-        line, _, self._buffer = self._buffer.partition(b"\n")
-        return json.loads(line.decode("utf-8", "replace"))
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(
+                f"Qwen3-TTS 合成超时（{timeout:.0f}s）") from None
+        if line is None:
+            raise RuntimeError("Qwen3-TTS 子进程已退出")
+        return json.loads(line)
 
     def request(self, payload: dict, timeout: float = 180.0) -> dict:
         with self._lock:
@@ -463,25 +481,12 @@ def _finish_synthesis(key: str, event: threading.Event) -> None:
 
 
 def install_steps() -> list[str]:
-    """返回本机安装 Qwen3-TTS 的命令清单（只展示，不自动联网）。"""
-    venv = venv_python().parent.parent
-    bin_dir = "Scripts" if sys.platform == "win32" else "bin"
-    pip = venv / bin_dir / ("pip.exe" if sys.platform == "win32" else "pip")
-    py = venv / bin_dir / ("python.exe" if sys.platform == "win32" else "python")
-    models = models_root()
-    base = models / "Qwen3-TTS-12Hz-0.6B-Base"
-    custom = models / "Qwen3-TTS-12Hz-0.6B-CustomVoice"
-    return [
-        f"{sys.executable} -m venv {venv}",
-        f"{pip} install -U pip wheel qwen-tts soundfile modelscope",
-        f"{py} -c \"from modelscope import snapshot_download; "
-        f"snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-Base', "
-        f"local_dir=r'{base}')\"",
-        f"{py} -c \"from modelscope import snapshot_download; "
-        f"snapshot_download('Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice', "
-        f"local_dir=r'{custom}')\"",
-        "# 装好后重启桌宠应用；设置页可点「试听」自检",
-    ]
+    """手动安装命令；应用内优先用音色对话框里的「一键安装」。"""
+    try:
+        from . import tts_install
+    except ImportError:                # 平铺 sys.path
+        import tts_install
+    return tts_install.manual_steps()
 
 
 def _card_voice(card: dict) -> tuple[str, str, str, str, str, float, float, float]:

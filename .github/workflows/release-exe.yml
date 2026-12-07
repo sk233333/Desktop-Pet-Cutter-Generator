@@ -44,6 +44,7 @@ jobs:
             --add-data "desktop_pet/ui_assets${{ matrix.sep }}ui_assets" \
             --add-data "desktop_pet/effect_table.json${{ matrix.sep }}." \
             --add-data "desktop_pet/manifest.schema.json${{ matrix.sep }}." \
+            --add-data "desktop_pet/qwen_tts_worker.py${{ matrix.sep }}." \
             --collect-submodules completers \
             --collect-all pymatting \
             --exclude-module torch \

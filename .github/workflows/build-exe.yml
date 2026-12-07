@@ -28,6 +28,7 @@ jobs:
             --add-data "desktop_pet/ui_assets;ui_assets" \
             --add-data "desktop_pet/effect_table.json;." \
             --add-data "desktop_pet/manifest.schema.json;." \
+            --add-data "desktop_pet/qwen_tts_worker.py;." \
             --collect-submodules completers \
             --collect-all pymatting \
             --exclude-module torch \

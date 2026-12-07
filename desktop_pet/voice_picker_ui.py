@@ -16,8 +16,8 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                              QDoubleSpinBox, QFileDialog, QFormLayout,
-                             QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                             QPushButton, QVBoxLayout)
+                             QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                             QProgressBar, QPushButton, QVBoxLayout)
 
 try:
     from . import voice_card
@@ -60,6 +60,135 @@ class _TranscribeWorker(QThread):
             self.done.emit(text.strip(), "")
         else:
             self.done.emit("", "没有识别结果（请检查 ASR 配置或音频内容）")
+
+
+class _InstallWorker(QThread):
+    """后台执行应用内安装，日志逐行回传界面线程。"""
+
+    log = pyqtSignal(str)
+    done = pyqtSignal(bool, str)       # (成功, 给用户看的结果)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        try:
+            try:
+                from . import tts_install
+            except ImportError:
+                import tts_install
+            tts_install.install(self.log.emit, lambda: self._cancel)
+        except Exception as exc:        # noqa: BLE001 —— 后台线程不能抛
+            if self._cancel:
+                self.done.emit(False, "已取消安装。")
+            else:
+                self.done.emit(False, f"{type(exc).__name__}: {exc}")
+            return
+        self.done.emit(True, "安装完成，可以点「试听」自检。")
+
+
+class _InstallDialog(QDialog):
+    """一键安装：说明体积、实时日志、可取消，完成后刷新音色对话框。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("安装 Qwen3-TTS（可选）")
+        self.resize(640, 440)
+        self._worker = None
+        self._ok = False
+
+        tip = QLabel(
+            "应用会自动下载独立运行时、语音依赖和两个模型；首次约 3–5 GB，"
+            "装好后即可离线合成，不需要手动敲命令。")
+        tip.setWordWrap(True)
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setMaximumBlockCount(2000)
+        self.view.setPlaceholderText("点「开始安装」后这里显示进度…")
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)    # 不确定进度：只表示正在忙
+        self.progress.setVisible(False)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("color:#7b8798;")
+        self.btn_start = QPushButton("开始安装")
+        self.btn_start.clicked.connect(self._on_start)
+        self.btn_close = QPushButton("关闭")
+        self.btn_close.clicked.connect(self._on_close)
+        row = QHBoxLayout()
+        row.addWidget(self.status, 1)
+        row.addWidget(self.btn_start)
+        row.addWidget(self.btn_close)
+        lay = QVBoxLayout(self)
+        lay.addWidget(tip)
+        lay.addWidget(self.view, 1)
+        lay.addWidget(self.progress)
+        lay.addLayout(row)
+
+    def _on_start(self):
+        if self._worker is not None:
+            self._worker.cancel()
+            self.btn_start.setEnabled(False)
+            self.btn_start.setText("取消中…")
+            self.status.setText("正在停止安装…")
+            return
+        self.view.clear()
+        self._ok = False
+        self.btn_close.setEnabled(False)
+        self.progress.setVisible(True)
+        self.btn_start.setText("取消安装")
+        self.status.setText("安装进行中，请保持网络连接…")
+        self.status.setStyleSheet("color:#7b8798;")
+        worker = _InstallWorker(self)
+        worker.log.connect(self.view.appendPlainText)
+        worker.done.connect(self._on_done)
+        worker.finished.connect(self._on_finished)
+        self._worker = worker
+        worker.start()
+
+    def _on_done(self, ok: bool, message: str):
+        self._ok = bool(ok)
+        self.status.setText(message)
+        self.status.setStyleSheet(
+            "color:#2e7d32;" if ok else "color:#c0392b;")
+
+    def _on_finished(self):
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self.progress.setVisible(False)
+        self.btn_start.setEnabled(True)
+        self.btn_close.setEnabled(True)
+        if self._ok:
+            self.btn_start.setVisible(False)
+            parent = self.parent()
+            if parent is not None and hasattr(parent, "_refresh_qwen"):
+                parent._refresh_qwen()
+        else:
+            self.btn_start.setText("重新安装")
+
+    def _on_close(self):
+        if self._worker is not None:
+            self.status.setText("安装尚未结束，请先取消。")
+            return
+        self.accept()
+
+    def reject(self):
+        if self._worker is not None:
+            self.status.setText("安装尚未结束，请先取消。")
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self._worker is not None:
+            self.status.setText("安装尚未结束，请先取消。")
+            event.ignore()
+            return
+        super().closeEvent(event)
 
 
 class VoicePickerDialog(QDialog):
@@ -192,16 +321,18 @@ class VoicePickerDialog(QDialog):
             import tts_adapter
         self._qwen_ready = tts_adapter.QwenTTSPlayer.available()
         self.btn_try.setToolTip("用当前音色试听一句")
-        hint = QLabel(
+        self.hint = QLabel(
             "保存后，这只桌宠下一条回复就会用该音色。"
             if self._qwen_ready else
             "当前环境未装好 Qwen3-TTS（隔离 venv / 模型）。设置会先保存，"
             "装好后重启应用自动生效。")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color:#7b8798;")
-        lay.addWidget(hint)
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet("color:#7b8798;")
+        lay.addWidget(self.hint)
         if not self._qwen_ready:
-            self.btn_install = QPushButton("查看安装步骤…")
+            self.btn_install = QPushButton("一键安装语音…")
+            self.btn_install.setToolTip(
+                "自动下载运行时、依赖和模型，全程约 3–5 GB")
             self.btn_install.clicked.connect(self._show_install)
             lay.addWidget(self.btn_install)
         self.status = QLabel("")
@@ -277,17 +408,23 @@ class VoicePickerDialog(QDialog):
         worker.start()
 
     def _show_install(self):
+        _InstallDialog(self).exec()
+
+    def _refresh_qwen(self):
+        """安装结束后重新探测；成功就隐藏入口并把提示切到「已就绪」。"""
         try:
             from . import tts_adapter
         except ImportError:
             import tts_adapter
-        steps = "\n".join(tts_adapter.install_steps())
-        box = QMessageBox(self)
-        box.setWindowTitle("安装 Qwen3-TTS（可选）")
-        box.setText("在终端逐条执行以下命令；装好后重启桌宠应用。")
-        box.setDetailedText(steps)
-        box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        box.exec()
+        self._qwen_ready = tts_adapter.QwenTTSPlayer.available()
+        if not self._qwen_ready:
+            self.status.setText("安装结束但自检仍未通过，请查看安装日志。")
+            self.status.setStyleSheet("color:#c0392b;")
+            return
+        self.btn_install.setVisible(False)
+        self.hint.setText("Qwen3-TTS 已就绪，可先用「试听」自检再保存。")
+        self.status.setText("语音引擎已安装，首次试听会加载模型。")
+        self.status.setStyleSheet("color:#2e7d32;")
 
     def _on_pick(self, _index: int):
         if self._loading:

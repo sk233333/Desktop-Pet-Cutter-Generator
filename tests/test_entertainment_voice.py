@@ -15,7 +15,7 @@ import wave
 from pathlib import Path
 
 from desktop_pet import (chat_contract, entertainment_policy as policy,
-                         playback_gate, tts_adapter, voice_card)
+                         playback_gate, tts_adapter, tts_install, voice_card)
 from desktop_pet.meeting_history_store import (build_session, load_sessions,
                                                save_session, session_markdown)
 from desktop_pet.multi_agent_runtime import discuss
@@ -699,6 +699,36 @@ def test_install_steps_are_copyable():
     steps = tts_adapter.install_steps()
     assert steps and all(isinstance(s, str) and s for s in steps)
     assert any("qwen-tts" in s for s in steps)
+
+
+def test_windows_venv_and_frozen_worker_paths(monkeypatch, tmp_path):
+    """Windows 的 venv 在 Scripts/，冻结包的 worker 在 _MEIPASS 根目录。"""
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(tmp_path / "venv"))
+    monkeypatch.setattr(tts_adapter.sys, "platform", "win32")
+    assert (tts_adapter.venv_python()
+            == tmp_path / "venv" / "Scripts" / "python.exe")
+    worker = tmp_path / "bundle" / "qwen_tts_worker.py"
+    worker.parent.mkdir()
+    worker.write_text("# worker", encoding="utf-8")
+    monkeypatch.setattr(
+        tts_adapter.sys, "_MEIPASS", str(worker.parent), raising=False)
+    assert tts_adapter.worker_script() == worker
+
+
+def test_windows_one_click_install_plan(monkeypatch, tmp_path):
+    """Windows 不再让用户执行冻结 exe 的 `-m venv`，改用 uv 独立运行时。"""
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(tmp_path / "venv"))
+    monkeypatch.setenv("DESKTOP_PET_TTS_TOOLS", str(tmp_path / "tools"))
+    monkeypatch.setattr(tts_install.sys, "platform", "win32")
+    monkeypatch.setattr(tts_install.platform, "machine", lambda: "AMD64")
+    steps = tts_install.manual_steps()
+    text = "\n".join(steps)
+    assert "qwen-tts" in text and "modelscope" in text
+    assert "uv.exe venv --python 3.12" in text
+    assert "python.exe" in text
+    assert "python3 -m venv" not in text
+    assert tts_install._uv_asset() == "uv-x86_64-pc-windows-msvc.zip"
+    assert any("uv.exe" in s for s in tts_adapter.install_steps())
 
 
 # ---------- configurable until_done & resume ----------
