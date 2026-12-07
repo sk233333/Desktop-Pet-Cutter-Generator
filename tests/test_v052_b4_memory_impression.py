@@ -103,3 +103,59 @@ def test_b4_no_new_dependency_or_remote_embedding():
     for banned in ("sentence_transformers", "openai.embeddings", "faiss",
                    "numpy", "requests"):
         assert banned not in src
+
+
+def test_b4_recall_block_returns_multiple_relevant_gists(tmp_path):
+    mw.save_episodes("pet", "", "owner", "", [
+        _entry("主人喜欢猫", source="user_explicit"),
+        _entry("主人养了一只猫"),
+        _entry("主人怕狗"),
+    ], tmp_path)
+    block = mw.recall_block(CFG, "pet", "", "主人喜欢猫和狗",
+                            root=tmp_path)
+    assert block.count("[recall]") == 3
+    for gist in ("主人喜欢猫", "主人养了一只猫", "主人怕狗"):
+        assert gist in block
+
+
+def test_b4_fuzzy_cue_upgrades_and_persists_epoch(tmp_path):
+    mw.save_episodes("pet", "", "owner", "",
+                     [_entry("主人喜欢猫", epoch=0)], tmp_path)
+    assert mw.bump_epoch("pet", "", tmp_path) == 1
+    block = mw.recall_block(CFG, "pet", "", "主人喜欢猫", root=tmp_path)
+    assert "tier: exact" in block and "对方提过：主人喜欢猫" in block
+    assert mw.load_episodes("pet", "", "owner", "", tmp_path)[0]["epoch"] == 1
+    # 固化后下一次蒸馏推进纪元才重新退回 fuzzy
+    mw.bump_epoch("pet", "", tmp_path)
+    weak = mw.recall_block(CFG, "pet", "", "量子力学", root=tmp_path)
+    assert "tier: fuzzy" in weak
+
+
+def test_b4_ghost_with_meeting_revives_on_cue(tmp_path):
+    mid = "m-revive"
+    assert mw.append_turn(mid, 1, "pet", "b", "conflict", "disagree",
+                          "生日", "#1", tmp_path,
+                          detail="主人提到生日蛋糕") == 1
+    mw.save_episodes("pet", "", "meeting", "", [{
+        "text": "在会议上聊到生日蛋糕", "at": "2026-12-05T10:00:00",
+        "source": "observed", "active": False,
+        "superseded_by": "新的会议摘要", "meeting": mid, "epoch": 0}],
+        tmp_path)
+    assert mw.bump_epoch("pet", "", tmp_path) == 1
+    block = mw.recall_block(CFG, "pet", "", "生日蛋糕", root=tmp_path)
+    assert "tier: exact" in block
+    assert "conflict pet->b" in block and "生日蛋糕" in block
+    revived = mw.load_episodes("pet", "", "meeting", "", tmp_path)[0]
+    assert revived["active"] is True
+    assert "superseded_by" not in revived
+    assert revived["epoch"] == 1
+
+
+def test_b4_trim_entries_keeps_ghost_quota():
+    actives = [{"text": f"a{i}", "active": True} for i in range(250)]
+    ghosts = [{"text": f"g{i}", "active": False} for i in range(10)]
+    kept = mw._trim_entries(actives + ghosts)
+    assert len(kept) == mw.MAX_EPISODES
+    assert sum(1 for e in kept if e["active"] is False) == 10
+    assert kept[-1]["text"] == "g9"          # 原顺序保留
+    assert "a0" not in {e["text"] for e in kept}   # 最旧 active 先出

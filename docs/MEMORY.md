@@ -109,7 +109,7 @@
 
 ### 2.4 召回与四种信任表达
 
-记忆不是整段塞进 prompt。每轮只挑**一条**最相关的摘要，并附上一行机器可读的 `[recall]` 元信息和一句自然语言表达。四档表达由代码查表决定，模型不能自行升级：
+记忆不是整段塞进 prompt。每轮最多挑 **3 条**相关摘要，每条各带一行机器可读的 `[recall]` 元信息和一句自然语言表达；只有第一条总是保留，其余条目需要达到最低相似度。四档表达由代码查表决定，模型不能自行升级：
 
 | 档位 | 触发条件 | 注入文案 |
 | --- | --- | --- |
@@ -118,7 +118,7 @@
 | `ghost` | 没有有效条目，但存在已作废的相似旧条目 | `印象里确实有过这回事，但具体说不清了。` |
 | `none` | 用户在问记忆类问题，且完全无命中 | `这事我没记着。` |
 
-`exact` 档在会议场景下还会额外带最多 3 条事件 detail；`fuzzy` / `ghost` / `none` 只给一句，不硬凑细节。
+`exact` 档在会议场景下还会额外带最多 3 条事件 detail。`fuzzy` 条目在命中强 cue（会议主干可回读，或与 gist 相似度 ≥ 0.60）时会写回当前纪元并当轮升回 `exact`；`ghost` 只有带 `meeting` 且能回读主干时才复活，否则只给一句、不泄露旧文本。
 
 ### 2.5 关系与印象
 
@@ -380,7 +380,7 @@ written += retry_pending(...)
 - 与任一 `active=True` 条目相似度 ≥ `DEDUP_RATIO`（0.92）→ 丢弃新条目；
 - 新条目带 `key`，且已有同 `key` 的活跃条目 → 旧条 `active=False`，写 `superseded_by`；新条写 `supersedes`；
 - 旧条目**不删除**，保留下来给 GHOST 档和治理窗口；
-- 最终只保留最后 200 条。
+- 到 200 条上限时优先丢最旧的 active 条目，并为 `active=False` 的 GHOST 指针保留约 1/5 配额。
 
 因此“换工作”“搬家”这类会变化的事实，推荐让模型用同一个 `key`，历史版本仍在文件里，但不会参与正常召回。
 
@@ -418,7 +418,7 @@ score = 0.5 * 相似度
 score -= 0.3 * max(与已选条目的相似度)
 ```
 
-然后重新排序取最高。单聊召回只取 1 条；`recall_for_prompt` 工具函数可以取多条，但当前 prompt 注入走的是单条版本。
+然后重新排序取最高。单聊召回最多取 3 条：第一条总是保留，其余条目需与 query 相似度 ≥ 0.05 才同轮注入。
 
 ---
 
@@ -446,14 +446,16 @@ source == "user_explicit"                    -> exact
 
 [`recall_block`](../desktop_pet/memory_writer.py#L1179-L1229) 的处理顺序：
 
-1. `recall(entries, query, 1)` 无结果；
-2. [`ghost_entry`](../desktop_pet/memory_writer.py#L440-L454) 在 `active=False` 的非 inferred 条目里找相似度 ≥ 0.20 的最高一条 → `ghost`；
+1. `recall(entries, query, 3)` 无结果（所有条目都已作废）时继续；
+2. [`ghost_entry`](../desktop_pet/memory_writer.py#L440-L454) 在 `active=False` 的非 inferred 条目里找相似度 ≥ 0.20 的最高一条 → `ghost`；若该条带 `meeting` 且能回读事件主干，则复活并当轮按 `exact` 输出；
 3. 如果输入命中记忆类问句正则（`还记不记得`、`忘了`、`记不记着` 等）→ `none`；
 4. 否则整段不注入，返回空串。
 
 “没记忆”不等于“硬说没记忆”：普通聊天里没有命中就什么都不加；只有用户明确问“你还记得吗”才回 `none` 档。
 
 ### 8.3 输出格式
+
+多条目同轮命中时，每一条各自输出一组 `[recall]` 头 + 自然语言；exact 条目各自带自己的事件 detail。下面是单条的格式：
 
 ```text
 [recall] tier: exact | strength: 0.62 | scope: 2026-12 | raw: #12,#13 | source: code
@@ -732,10 +734,10 @@ _write_cursor(meeting_id, len(slots))
 
 以下是当前代码的硬限制，不是待办承诺：
 
-1. **单条召回**：单聊每轮只注入 1 条摘要。`recall_for_prompt` 有多条版本，但当前 prompt 链路没有使用，多件相关事实无法同轮生效。
-2. **升档只接在 exact**：`_event_detail_lines` 只服务 `exact` 档。`fuzzy` / `ghost` 被追问时没有“按 cue 重读 `.raw` → 升回 exact”的再固化路径。
+1. ~~**单条召回**~~（已补）：单聊每轮最多注入 3 条摘要，第一条总保留，其余需相似度 ≥ 0.05。
+2. ~~**升档只接在 exact**~~（已补）：`fuzzy` 命中强 cue 时写回当前纪元并升回 `exact`；带 `meeting` 的 `ghost` 能回读主干时复活。
 3. **没有独立 tombstone 层**：`ghost` 依赖 `active=False` 的 superseded 旧条目且相似度 ≥ 0.20；“连相似旧条目都没有、只记得曾有过”表达不出来。
-4. **硬驱逐**：episodes 保留 200 条，显式记忆保留 50 条，超出直接丢；显式记忆注入只取最后 8 条。没有冷层归档或指针。
+4. **硬驱逐**：episodes 到 200 条上限时优先丢最旧 active，并为 GHOST 指针保留约 1/5 配额；显式记忆仍保留 50 条，超出直接丢。显式记忆注入只取最后 8 条，这是显示上限，不是删除。显式记忆没有 supersede / tombstone 语义，所以不适用 GHOST 指针承诺。
 5. **字面去重**：字符二元组 Jaccard + 近义词表，阈值 0.92；语义近但字面远的既不合并，也不保证召回。
 6. **inferred 不召回**：`source=inferred` 强制 `unverified`，等于只落盘、不参与召回。
 7. **单聊蒸馏窗口非增量**：取“最近 N 轮”，靠 `total % cap == 0` 触发；会议路径才是按 `.cursor` 的增量蒸馏。

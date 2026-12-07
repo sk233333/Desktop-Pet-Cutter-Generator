@@ -51,8 +51,12 @@ MAX_SAY = 200
 # episodes 的 load-modify-save 会被背景蒸馏与散会摘要同时写；同一进程内串行。
 _WRITE_LOCK = threading.RLock()
 RECALL_DETAILS = 3
+RECALL_LIMIT = 3
 MIN_EVENT_SIM = 0.05
+MIN_RECALL_SIM = 0.05
+CUE_MIN_SIM = 0.60
 GHOST_MIN_SIM = 0.20
+GHOST_QUOTA = max(1, MAX_EPISODES // 5)
 TRUST_EXPRESSIONS = {
     "exact": "对方提过：{gist}",
     "fuzzy": "好像聊过：{gist}；具体细节记不太清了。",
@@ -454,6 +458,30 @@ def ghost_entry(entries, query) -> dict | None:
     return best
 
 
+def _trim_entries(entries, limit: int = MAX_EPISODES) -> list[dict]:
+    """按上限裁剪，但为 GHOST 指针保留配额，不把作废条目一起硬删。
+
+    定稿要求「留 GHOST 指针、不硬删」：episodes 到上限时优先丢最旧的
+    active 条目，同时给 ``active is False`` 的作废条目留约 1/5 配额；
+    active 不足时再把余额让给 GHOST。返回保持原顺序。
+    """
+    items = [e for e in entries or [] if isinstance(e, dict)]
+    try:
+        cap = max(0, int(limit))
+    except (TypeError, ValueError):
+        cap = MAX_EPISODES
+    if len(items) <= cap:
+        return items
+    ghosts = [e for e in items if e.get("active") is False]
+    actives = [e for e in items if e.get("active") is not False]
+    ghost_keep = min(len(ghosts), GHOST_QUOTA)
+    active_keep = min(len(actives), max(0, cap - ghost_keep))
+    ghost_keep = min(len(ghosts), max(0, cap - active_keep))
+    keep = {id(e) for e in actives[len(actives) - active_keep:]}
+    keep.update(id(e) for e in ghosts[len(ghosts) - ghost_keep:])
+    return [e for e in items if id(e) in keep]
+
+
 def _clean_entry(raw) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -501,7 +529,7 @@ def load_episodes(sku, stem="", kind="owner", other="", root=None) -> list[dict]
     if not isinstance(items, list):
         return []
     out = [entry for entry in (_clean_entry(x) for x in items) if entry]
-    return out[:MAX_EPISODES]
+    return _trim_entries(out)
 
 
 def save_episodes(sku, stem="", kind="owner", other="", entries=None,
@@ -510,7 +538,7 @@ def save_episodes(sku, stem="", kind="owner", other="", entries=None,
     if p is None:
         return False
     kept = [e for e in (_clean_entry(x) for x in entries or []) if e]
-    kept = kept[-MAX_EPISODES:]
+    kept = _trim_entries(kept)
     payload = {"spec": SPEC, "spec_version": SPEC_VERSION,
                "scope": scope_key(sku, stem), "kind": kind,
                "other": str(other or "")[:80], "entries": kept}
@@ -596,7 +624,7 @@ def merge_entries(entries, items) -> list[dict]:
                 old["superseded_by"] = new["text"]
                 new.setdefault("supersedes", old.get("text", ""))
         kept.append(new)
-    return kept[-MAX_EPISODES:]
+    return _trim_entries(kept)
 
 
 def recall(entries, query, limit: int = 5, now=None, relation: int = 0) -> list[dict]:
@@ -1176,22 +1204,102 @@ def _event_detail_lines(meeting, sku, query, root=None,
     return picked
 
 
+def _load_recall_pool(sku, stem, root) -> list[dict]:
+    """owner + meeting 合并召回；``_kind`` 只在内存里标注回写目标。"""
+    owner = load_episodes(sku, stem, "owner", "", root)
+    meeting = load_episodes(sku, stem, "meeting", "", root)
+    for entry in owner:
+        entry["_kind"] = "owner"
+    for entry in meeting:
+        entry["_kind"] = "meeting"
+    return owner + meeting
+
+
+def _cue_hit(entry, sku, query, root) -> bool:
+    """当前输入是否给出足够强的 cue；meeting 条目可回读主干即算命中。"""
+    meeting = entry.get("meeting")
+    if meeting and _event_detail_lines(meeting, sku, query, root):
+        return True
+    return similarity(query, str(entry.get("text") or "")) >= CUE_MIN_SIM
+
+
+def _persist_tier(entry, sku, stem, root, revive: bool = False) -> bool:
+    """把 cue 命中的旧条目写回当前纪元；ghost 另需解除作废。"""
+    kind = entry.get("_kind") or "owner"
+    if kind not in ("owner", "meeting"):
+        return False
+    with _WRITE_LOCK:
+        entries = load_episodes(sku, stem, kind, "", root)
+        target = next((item for item in entries
+                       if item.get("text") == entry.get("text")
+                       and item.get("at") == entry.get("at")), None)
+        if target is None:
+            return False
+        if revive:
+            target["active"] = True
+            target.pop("superseded_by", None)
+        epoch = read_epoch(sku, stem, root)
+        if epoch > 0:
+            target["epoch"] = epoch
+        if not save_episodes(sku, stem, kind, "", entries, root):
+            return False
+    if "active" in target:
+        entry["active"] = target["active"]
+    if "epoch" in target:
+        entry["epoch"] = target["epoch"]
+    entry.pop("superseded_by", None)
+    return True
+
+
+def _render_recall(entry, tier, sku, query, root, lines) -> None:
+    gist = str(entry.get("text") or "")[:MAX_TEXT]
+    stamp = str(entry.get("at") or "")
+    scope = stamp[:7] if len(stamp) >= 7 else "unknown"
+    strength = similarity(query, gist)
+    details = []
+    if tier == "exact":
+        details = _event_detail_lines(entry.get("meeting"), sku, query, root)
+    marker = ",".join(str(item.get("id") or "") for item in details) or "none"
+    lines.append(f"[recall] tier: {tier[:8]} | strength: {strength:.2f} | "
+                 f"scope: {scope} | raw: {marker} | source: code")
+    lines.append(trust_line(tier, gist))
+    for item in details:
+        lines.append(
+            f"{str(item.get('act') or 'neutral')} "
+            f"{str(item.get('speaker') or '')}->"
+            f"{str(item.get('target') or 'owner')}："
+            f"{str(item.get('detail') or '')[:MAX_DETAIL]}")
+
+
 def recall_block(cfg, sku, stem="", query="", tier=None,
                  root=None) -> str:
-    """一行 ``[recall]`` 纯值 + 一句 gist；exact 档再真读主干 detail。
+    """按 cue 召回多条 gist；fuzzy/ghost 命中 cue 时回读主干并升回 exact。
 
-    ``tier`` 为 None 时按条目所在蒸馏纪元判断 exact / fuzzy。fuzzy 只回
-    标签 + gist；exact 用当前输入匹配 topic/act，最多 3 条、每条只带
-    主干 detail。无相似命中时同样只回标签 + gist，不硬凑。
+    ``tier`` 为 None 时按条目所在蒸馏纪元判断 exact / fuzzy，最多取
+    ``RECALL_LIMIT`` 条，每条独立渲染 ``[recall]``。fuzzy 条目命中 cue 后
+    写回当前纪元、当轮按 exact 输出；ghost 仅在带 ``meeting`` 且能回读
+    主干时复活，否则只回标签、不泄露旧文本。无命中才走 ghost / none。
+    显式传入 ``tier`` 时保留旧的单条语义。
     """
     if not auto_write_enabled(cfg):
         return ""
-    entries = (load_episodes(sku, stem, "owner", "", root)
-               + load_episodes(sku, stem, "meeting", "", root))
-    picked = recall(entries, query, 1)
+    entries = _load_recall_pool(sku, stem, root)
+    explicit_tier = tier is not None
+    picked = recall(entries, query, 1 if explicit_tier else RECALL_LIMIT)
+    if len(picked) > 1:
+        picked = [picked[0]] + [
+            entry for entry in picked[1:]
+            if similarity(query, str(entry.get("text") or ""))
+            >= MIN_RECALL_SIM or _cue_hit(entry, sku, query, root)]
     if not picked:
         ghost = ghost_entry(entries, query)
         if ghost is not None:
+            if (ghost.get("meeting")
+                    and _event_detail_lines(ghost["meeting"], sku, query, root)
+                    and _persist_tier(ghost, sku, stem, root, revive=True)):
+                lines: list[str] = []
+                _render_recall(ghost, "exact", sku, query, root, lines)
+                return "\n".join(lines)
             stamp = str(ghost.get("at") or "")
             scope = stamp[:7] if len(stamp) >= 7 else "unknown"
             strength = similarity(query, str(ghost.get("text") or ""))
@@ -1203,28 +1311,19 @@ def recall_block(cfg, sku, stem="", query="", tier=None,
                     "scope: unknown | raw: none | source: code")
             return f"{line}\n{trust_line('none')}"
         return ""
-    top = picked[0]
-    gist = str(top.get("text") or "")[:MAX_TEXT]
-    stamp = str(top.get("at") or "")
-    scope = stamp[:7] if len(stamp) >= 7 else "unknown"
-    strength = similarity(query, gist)
-    if tier is None:
-        tier = tier_of_entry(top, sku, stem, root)
-    tier = str(tier or "").strip().lower()
-    if tier not in TRUST_TIERS:
-        tier = "fuzzy"
-    details = []
-    if tier == "exact":
-        details = _event_detail_lines(top.get("meeting"), sku, query, root)
-    marker = ",".join(str(item.get("id") or "") for item in details) or "none"
-    line = (f"[recall] tier: {tier[:8]} | strength: {strength:.2f} | "
-            f"scope: {scope} | raw: {marker} | source: code")
-    lines = [line, trust_line(tier, gist)]
-    for item in details:
-        lines.append(
-            f"{str(item.get('act') or 'neutral')} "
-            f"{str(item.get('speaker') or '')}->"
-            f"{str(item.get('target') or 'owner')}："
-            f"{str(item.get('detail') or '')[:MAX_DETAIL]}")
+    current = read_epoch(sku, stem, root)
+    lines: list[str] = []
+    for entry in picked:
+        entry_tier = tier
+        if entry_tier is None:
+            entry_tier = tier_of_entry(entry, sku, stem, root)
+        entry_tier = str(entry_tier or "").strip().lower()
+        if entry_tier not in TRUST_TIERS:
+            entry_tier = "fuzzy"
+        if (entry_tier == "fuzzy" and current > 0
+                and _cue_hit(entry, sku, query, root)
+                and _persist_tier(entry, sku, stem, root)):
+            entry_tier = "exact"
+        _render_recall(entry, entry_tier, sku, query, root, lines)
     return "\n".join(lines)
 

@@ -651,15 +651,21 @@ def test_event_raw_exact_detail_fallback_and_fuzzy(tmp_path):
     assert "白厄嘲讽万敌" not in miss
     assert "raw: none" in miss
 
-    # 跨 tier 后 fuzzy 只剩 gist；.raw 文件仍在（移出不是删除）
+    # 跨 tier 后先退回 fuzzy；无 cue 时仍只回 gist，.raw 文件仍在
     raw_files = list((tmp_path / ".raw").glob("*.jsonl"))
     assert raw_files
     mw.bump_epoch("a", "x", tmp_path)
-    fuzzy = mw.recall_block(cfg, "a", "x", "白厄嘲讽万敌", root=tmp_path)
+    fuzzy = mw.recall_block(cfg, "a", "x", "量子力学", root=tmp_path)
     assert "tier: fuzzy" in fuzzy
     assert "A 嘲讽了 B 的玩法" in fuzzy
     assert "conflict a->b" not in fuzzy
     assert all(path.exists() for path in raw_files)
+    # 强 cue 追问：按 cue 回读主干并固化回 exact，写回当前纪元
+    revived = mw.recall_block(cfg, "a", "x", "白厄嘲讽万敌", root=tmp_path)
+    assert "tier: exact" in revived
+    assert "conflict a->b" in revived and "白厄嘲讽万敌" in revived
+    assert "raw: #1" in revived
+    assert mw.load_episodes("a", "x", "meeting", "", tmp_path)[0]["epoch"] == 2
     assert mw.event_records(mid, tmp_path)
 
 
