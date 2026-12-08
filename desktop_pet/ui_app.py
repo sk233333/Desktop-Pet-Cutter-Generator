@@ -2186,12 +2186,13 @@ class ToolsDialog(QDialog):
         else:
             state.pop("gpu", None)   # 非 Windows 不参与缺失统计
         if report:
+            stamp = time.strftime("%H:%M:%S")
             missing = [key for key, ok in state.items() if not ok]
             self.status.setStyleSheet(
                 "color:#2e7d32;" if not missing else "color:#7b8798;")
             self.status.setText(
-                "检测完成：全部就绪。" if not missing
-                else f"检测完成：{len(missing)} 项缺失，已默认勾选。")
+                f"检测完成（{stamp}）：全部就绪。" if not missing
+                else f"检测完成（{stamp}）：{len(missing)} 项缺失，已默认勾选。")
         self._sync_start()
 
     def _add_defender(self):
