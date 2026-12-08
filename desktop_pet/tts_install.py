@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,12 @@ PIP_INDEXES = (
     ("PyPI 官方源", "https://pypi.org/simple"),
 )
 _DEPS_ENV = {"UV_HTTP_TIMEOUT": "120", "PIP_DEFAULT_TIMEOUT": "120"}
+# GPU 加速：按驱动支持的 CUDA 版本从高到低挑 PyTorch 官方源
+CUDA_INDEXES = (
+    ("cu128", (12, 8), "https://download.pytorch.org/whl/cu128"),
+    ("cu126", (12, 6), "https://download.pytorch.org/whl/cu126"),
+    ("cu124", (12, 4), "https://download.pytorch.org/whl/cu124"),
+)
 
 
 class InstallCancelled(RuntimeError):
@@ -109,6 +116,65 @@ def probe_parts() -> dict[str, bool]:
     return {"runtime": runtime_ready(),
             "base": model_ready("base"),
             "custom": model_ready("custom")}
+
+
+def _site_packages() -> Path | None:
+    """venv 里装了 torch 的 site-packages 目录。"""
+    root = venv_dir()
+    for pattern in ("Lib/site-packages", "lib/python*/site-packages"):
+        for candidate in sorted(root.glob(pattern)):
+            if (candidate / "torch").is_dir():
+                return candidate
+    return None
+
+
+def gpu_ready() -> bool:
+    """是否已装 CUDA 版 torch；只读 torch/version.py，不导入 torch。"""
+    site = _site_packages()
+    if site is None:
+        return False
+    try:
+        text = (site / "torch" / "version.py").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    match = re.search(r"^cuda\s*=\s*(.+)$", text, re.MULTILINE)
+    if not match:
+        return False
+    value = match.group(1).strip().strip("'\"")
+    return value not in ("", "None")
+
+
+def _nvidia_cuda_version() -> tuple[int, int] | None:
+    """从 nvidia-smi 读驱动支持的最高 CUDA 版本；没驱动返回 None。"""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi"], capture_output=True, text=True, timeout=20,
+            creationflags=_no_window())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"CUDA Version:\s*(\d+)\.(\d+)",
+                      (out.stdout or "") + (out.stderr or ""))
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def cuda_available() -> bool:
+    """装完后实际验证一次：导入 torch 看显卡是否可用（较慢）。"""
+    python = tts_adapter.venv_python()
+    if not python.is_file():
+        return False
+    code = ("import torch; "
+            "print('CUDA_AVAILABLE' if torch.cuda.is_available() else 'CPU_ONLY')")
+    try:
+        out = subprocess.run(
+            [str(python), "-c", code], capture_output=True, text=True,
+            timeout=300, env=tts_adapter.subprocess_env(),
+            creationflags=_no_window())
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "CUDA_AVAILABLE" in (out.stdout or "")
 
 
 def _uv_asset() -> str:
@@ -330,6 +396,47 @@ def _install_deps(python: list[str], uv: Path | None, log, cancel) -> None:
     raise RuntimeError(f"语音依赖安装失败：{last}")
 
 
+def _install_cuda_torch(python: list[str], uv: Path | None, log, cancel) -> None:
+    """按驱动支持的 CUDA 版本装 GPU 版 torch/torchaudio（约 2.5 GB）。"""
+    version = _nvidia_cuda_version()
+    if version is None:
+        raise RuntimeError(
+            "没有检测到 NVIDIA 驱动（nvidia-smi 不可用）。"
+            "请先安装或更新显卡驱动；只想用 CPU 的话取消勾选「GPU 加速」。")
+    log(f"检测到 NVIDIA 驱动，最高支持 CUDA {version[0]}.{version[1]}。")
+    candidates = [item for item in CUDA_INDEXES if item[1] <= version]
+    if not candidates:
+        raise RuntimeError(
+            f"驱动过旧（CUDA {version[0]}.{version[1]}），"
+            "GPU 加速至少需要 CUDA 12.4，请更新 NVIDIA 驱动。")
+    if uv is not None:
+        base = [str(uv), "pip", "install", "--python", python[0], "-U"]
+    else:
+        base = python + ["-m", "pip", "install", "-U"]
+    last: Exception | None = None
+    for name, _needed, index in candidates:
+        log(f"安装 CUDA {name} 版 PyTorch（约 2.5 GB，请保持网络与电源连接）…")
+        log(f"使用 PyTorch 官方源：{index}")
+        try:
+            _run(base + ["--index-url", index, "torch", "torchaudio"],
+                 log, cancel, env=_DEPS_ENV)
+        except InstallCancelled:
+            raise
+        except RuntimeError as exc:
+            last = exc
+            log(f"{name} 源不可用（{exc}），尝试更低的 CUDA 版本。")
+            continue
+        break
+    else:
+        raise RuntimeError(f"CUDA 版 PyTorch 安装失败：{last}")
+    log("正在验证 GPU 是否可用（首次导入 torch 可能需要几十秒）…")
+    if cuda_available():
+        log("GPU 加速已就绪：召唤桌宠时会自动使用显卡。")
+    else:
+        log("CUDA 版 PyTorch 已安装，但当前驱动/显卡不可用，"
+            "会回退 CPU 推理；请更新 NVIDIA 驱动后重启应用。")
+
+
 def _download_models(python: list[str], log, cancel,
                      kinds: set[str] | None = None) -> None:
     wanted = set(kinds) if kinds is not None else {"base", "custom"}
@@ -356,23 +463,28 @@ def install_selected(parts, log=None, cancel=None) -> None:
     """只安装勾选的部件；模型依赖运行时，缺了会自动补上。"""
     log = log or (lambda _line: None)
     cancel = cancel or (lambda: False)
-    wanted = {p for p in parts if p in PARTS}
+    wanted = {p for p in parts if p in PARTS or p == "gpu"}
     if not wanted:
         raise ValueError("没有选择要安装的部件")
     models = {p for p in wanted if p in ("base", "custom")}
     pending = {p for p in models if not model_ready(p)}
-    if pending and not runtime_ready():
+    if (pending or "gpu" in wanted) and not runtime_ready():
         wanted.add("runtime")
-        log("模型需要语音运行时，已自动一并安装。")
+        log("所选部件需要语音运行时，已自动一并安装。")
     log(SIZE_HINT if wanted == set(PARTS)
         else "开始安装所选工具，下载量取决于勾选的部件。")
     python = [str(tts_adapter.venv_python())]
     uv = None
+    gpu_done = False
     if "runtime" in wanted:
         if runtime_ready():
             log("语音运行时已就绪，跳过。")
         else:
             python, uv = _create_venv(log, cancel)
+            if "gpu" in wanted:
+                # 先装 CUDA 版 torch，后面装依赖时就不会再拉 CPU 版
+                _install_cuda_torch(python, uv, log, cancel)
+                gpu_done = True
             _install_deps(python, uv, log, cancel)
             marker = deps_marker()
             marker.parent.mkdir(parents=True, exist_ok=True)
@@ -382,6 +494,11 @@ def install_selected(parts, log=None, cancel=None) -> None:
         log(f"模型已存在：{MODEL_NAMES[kind]}")
     if pending:
         _download_models(python, log, cancel, kinds=pending)
+    if "gpu" in wanted and not gpu_done:
+        if gpu_ready():
+            log("GPU 加速已就绪，跳过。")
+        else:
+            _install_cuda_torch(python, uv, log, cancel)
     if "runtime" in wanted and not runtime_ready():
         raise RuntimeError("运行时自检未通过，请查看上面的日志后重试。")
     for kind in pending:

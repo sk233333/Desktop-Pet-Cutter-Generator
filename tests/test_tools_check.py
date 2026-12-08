@@ -207,7 +207,70 @@ def test_defender_apply_skips_non_windows(monkeypatch):
     assert "Windows" in message
 
 
-def test_tools_dialog_shows_defender_button_on_windows(monkeypatch):
+def test_gpu_ready_reads_torch_version(monkeypatch, tmp_path):
+    """只看 torch/version.py 里的 cuda 字段，不导入 torch。"""
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(tmp_path / "venv"))
+    torch_dir = tmp_path / "venv" / "Lib" / "site-packages" / "torch"
+    torch_dir.mkdir(parents=True)
+    version = torch_dir / "version.py"
+    version.write_text('__version__ = "2.6.0+cu124"\ncuda = "12.4"\n',
+                       encoding="utf-8")
+    assert tts_install.gpu_ready()
+    version.write_text('__version__ = "2.6.0+cpu"\ncuda = None\n',
+                       encoding="utf-8")
+    assert not tts_install.gpu_ready()
+
+
+def test_install_selected_gpu_installs_cuda_before_deps(monkeypatch, tmp_path):
+    """选 GPU 且运行时缺失时：建 venv -> CUDA torch -> 其余依赖，避免重复下 CPU 版。"""
+    _isolate(monkeypatch, tmp_path)
+    calls: list[str] = []
+
+    def create_venv(log, cancel):
+        calls.append("venv")
+        return [str(_fake_python())], None
+
+    monkeypatch.setattr(tts_install, "_create_venv", create_venv)
+    monkeypatch.setattr(tts_install, "_install_deps",
+                        lambda *a, **k: calls.append("deps"))
+    monkeypatch.setattr(tts_install, "_install_cuda_torch",
+                        lambda *a, **k: calls.append("cuda"))
+    tts_install.install_selected(["gpu"], lambda _line: None)
+    assert calls == ["venv", "cuda", "deps"]
+
+
+def test_install_selected_gpu_skips_when_ready(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    _mark_runtime()
+    monkeypatch.setattr(tts_install, "gpu_ready", lambda: True)
+    monkeypatch.setattr(tts_install, "_install_cuda_torch",
+                        lambda *a, **k: pytest.fail("已装 CUDA 版不应重复下载"))
+    logs: list[str] = []
+    tts_install.install_selected(["gpu"], logs.append)
+    assert any("跳过" in line for line in logs)
+
+
+def test_install_cuda_torch_picks_channel_by_driver(monkeypatch):
+    commands: list[list[str]] = []
+    monkeypatch.setattr(tts_install, "_nvidia_cuda_version", lambda: (12, 4))
+    monkeypatch.setattr(tts_install, "_run",
+                        lambda cmd, log, cancel, env=None, cwd=None:
+                        commands.append(cmd))
+    monkeypatch.setattr(tts_install, "cuda_available", lambda: True)
+    tts_install._install_cuda_torch(
+        ["python"], None, lambda _line: None, lambda: False)
+    assert tts_install.CUDA_INDEXES[-1][2] in commands[0]
+    assert commands[0][-2:] == ["torch", "torchaudio"]
+
+
+def test_install_cuda_torch_requires_nvidia_driver(monkeypatch):
+    monkeypatch.setattr(tts_install, "_nvidia_cuda_version", lambda: None)
+    with pytest.raises(RuntimeError, match="NVIDIA"):
+        tts_install._install_cuda_torch(
+            ["python"], None, lambda _line: None, lambda: False)
+
+
+def test_tools_dialog_shows_windows_options(monkeypatch, tmp_path):
     pytest.importorskip("PyQt6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtWidgets import QApplication
@@ -215,12 +278,19 @@ def test_tools_dialog_shows_defender_button_on_windows(monkeypatch):
     app = QApplication.instance() or QApplication([])  # noqa: F841
     import ui_app
 
+    _isolate(monkeypatch, tmp_path)
     monkeypatch.setattr(ui_app.sys, "platform", "win32")
     monkeypatch.setattr(tts_install, "probe_parts", lambda: {
         "runtime": True, "base": True, "custom": True})
+    monkeypatch.setattr(tts_install, "gpu_ready", lambda: False)
     monkeypatch.setattr(ffmpeg_install, "ffmpeg_ready", lambda: True)
     dlg = ui_app.ToolsDialog(None)
     assert dlg.btn_defender.isVisibleTo(dlg)
+    gpu = dlg.rows["gpu"]
+    assert gpu.isVisibleTo(dlg)
+    assert gpu.icon.text() == "✗"
+    assert not gpu.check.isChecked()        # 2.5 GB，默认不勾选
+    assert "gpu" not in dlg._selected()
     dlg.deleteLater()
 
 

@@ -1971,6 +1971,8 @@ class ToolsButton(RoundIconButton):
 _TOOL_ITEMS = (
     ("runtime", "语音运行时与依赖",
      "Python venv + PyTorch + qwen-tts（约 1–1.5 GB）"),
+    ("gpu", "GPU 加速（CUDA）",
+     "CUDA 版 PyTorch，需 NVIDIA 显卡与驱动（约 2.5 GB）"),
     ("custom", "内置音色模型",
      "CustomVoice，9 个内置音色（约 1–2 GB）"),
     ("base", "音色克隆模型",
@@ -1983,10 +1985,12 @@ _TOOL_ITEMS = (
 class _ToolRow(QFrame):
     """一行工具：勾选框 + ✓/✗ + 名称与说明。"""
 
-    def __init__(self, key: str, title: str, hint: str, parent=None):
+    def __init__(self, key: str, title: str, hint: str, parent=None,
+                 default_on: bool = True):
         super().__init__(parent)
         self.key = key
         self.hint = hint
+        self.default_on = default_on
         self.setObjectName("toolRow")
         self.check = QCheckBox()
         self.check.setToolTip("勾选后点「下载所选」")
@@ -2019,7 +2023,7 @@ class _ToolRow(QFrame):
             + ("color:#2e9e83;" if ready else "color:#d0645a;"))
         self.detail.setText("已安装，可直接使用" if ready else self.hint)
         self.check.setEnabled(not ready)
-        self.check.setChecked(not ready)
+        self.check.setChecked(not ready and self.default_on)
         self.setStyleSheet(
             "QFrame#toolRow{background:#f7fdfb;border:2px solid #d9f0e9;"
             "border-radius:16px;}"
@@ -2050,7 +2054,7 @@ class _ToolsWorker(QThread):
                 import ffmpeg_install
                 import tts_install
             tts_parts = [p for p in self.parts
-                         if p in ("runtime", "base", "custom")]
+                         if p in ("runtime", "base", "custom", "gpu")]
             if tts_parts:
                 tts_install.install_selected(
                     tts_parts, self.log.emit, lambda: self._cancel)
@@ -2088,7 +2092,9 @@ class ToolsDialog(QDialog):
         rows_box = QVBoxLayout()
         rows_box.setSpacing(8)
         for key, title, hint in _TOOL_ITEMS:
-            row = _ToolRow(key, title, hint)
+            row = _ToolRow(key, title, hint, default_on=(key != "gpu"))
+            if key == "gpu":
+                row.setVisible(sys.platform == "win32")   # CUDA 版只在 Windows 提供
             row.check.toggled.connect(self._sync_start)
             self.rows[key] = row
             rows_box.addWidget(row)
@@ -2144,6 +2150,7 @@ class ToolsDialog(QDialog):
                 import ffmpeg_install
                 import tts_install
             state = dict(tts_install.probe_parts())
+            state["gpu"] = tts_install.gpu_ready()
             state["ffmpeg"] = ffmpeg_install.ffmpeg_ready()
         except Exception as exc:       # noqa: BLE001 —— 检测失败也要给提示
             if report:
