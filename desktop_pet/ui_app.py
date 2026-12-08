@@ -67,6 +67,7 @@ from pet_window import PetPack, PetWindow, prefer_xcb  # noqa: E402
 import theme  # noqa: E402
 import ui_kit  # noqa: E402
 import pet_share  # noqa: E402
+import win_defender  # noqa: E402
 
 SKIP = object()
 
@@ -2094,6 +2095,13 @@ class ToolsDialog(QDialog):
 
         self.btn_detect = QPushButton("一键检测")
         self.btn_detect.clicked.connect(self._detect)
+        self.btn_defender = QPushButton("Defender 排除项")
+        self.btn_defender.setToolTip(
+            "把数据目录（语音运行时、模型、工具）和程序目录加入 "
+            "Windows Defender 白名单，减少首次加载时的实时扫描。"
+            "没有管理员权限时会弹 UAC。")
+        self.btn_defender.setVisible(sys.platform == "win32")
+        self.btn_defender.clicked.connect(self._add_defender)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setStyleSheet("color:#7b8798;")
@@ -2112,6 +2120,7 @@ class ToolsDialog(QDialog):
 
         top = QHBoxLayout()
         top.addWidget(tip, 1)
+        top.addWidget(self.btn_defender)
         top.addWidget(self.btn_detect)
         bottom = QHBoxLayout()
         bottom.addWidget(self.status, 1)
@@ -2152,6 +2161,21 @@ class ToolsDialog(QDialog):
                 else f"检测完成：{len(missing)} 项缺失，已默认勾选。")
         self._sync_start()
 
+    def _add_defender(self):
+        """把数据目录加入 Defender 白名单；未提权时由系统弹 UAC。"""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ok, message = win_defender.apply()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.status.setText(f"Defender 排除项：{message}")
+        self.status.setStyleSheet(
+            "color:#2e7d32;" if ok else "color:#c0392b;")
+        if not ok:
+            self.view.appendPlainText(
+                "可手动以管理员身份运行 PowerShell：\n"
+                + win_defender.script())
+
     def _selected(self) -> list[str]:
         return [key for key, row in self.rows.items()
                 if row.check.isEnabled() and row.check.isChecked()]
@@ -2176,6 +2200,7 @@ class ToolsDialog(QDialog):
         self._ok = False
         self.progress.setVisible(True)
         self.btn_detect.setEnabled(False)
+        self.btn_defender.setEnabled(False)
         self.btn_close.setEnabled(False)
         for row in self.rows.values():
             row.check.setEnabled(False)
@@ -2201,6 +2226,7 @@ class ToolsDialog(QDialog):
             worker.deleteLater()
         self.progress.setVisible(False)
         self.btn_detect.setEnabled(True)
+        self.btn_defender.setEnabled(True)
         self.btn_close.setEnabled(True)
         self.btn_start.setText("下载所选")
         if self._ok:

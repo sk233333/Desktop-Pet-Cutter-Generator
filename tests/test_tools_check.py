@@ -184,6 +184,46 @@ def test_ffmpeg_bin_prefers_local_tools_dir(monkeypatch, tmp_path):
     assert ffmpeg_install.ffmpeg_ready()
 
 
+def test_defender_exclusions_cover_data_and_install_dir(monkeypatch, tmp_path):
+    """排除项要覆盖数据目录（venv/模型/工具）和冻结包安装目录。"""
+    import win_defender
+
+    monkeypatch.setenv("DESKTOP_PET_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "app" / "DesktopPet.exe"))
+    assert win_defender.exclusion_paths() == [
+        tmp_path / "data", (tmp_path / "app").resolve()]
+    command = win_defender.script()
+    assert command.count("Add-MpPreference -ExclusionPath") == 2
+    assert str(tmp_path / "data") in command
+
+
+def test_defender_apply_skips_non_windows(monkeypatch):
+    import win_defender
+
+    monkeypatch.setattr(win_defender.sys, "platform", "linux")
+    ok, message = win_defender.apply()
+    assert ok is False
+    assert "Windows" in message
+
+
+def test_tools_dialog_shows_defender_button_on_windows(monkeypatch):
+    pytest.importorskip("PyQt6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    import ui_app
+
+    monkeypatch.setattr(ui_app.sys, "platform", "win32")
+    monkeypatch.setattr(tts_install, "probe_parts", lambda: {
+        "runtime": True, "base": True, "custom": True})
+    monkeypatch.setattr(ffmpeg_install, "ffmpeg_ready", lambda: True)
+    dlg = ui_app.ToolsDialog(None)
+    assert dlg.btn_defender.isVisibleTo(dlg)
+    dlg.deleteLater()
+
+
 def test_tools_dialog_marks_ready_and_missing(monkeypatch):
     pytest.importorskip("PyQt6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
