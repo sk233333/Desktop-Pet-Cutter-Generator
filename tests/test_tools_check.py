@@ -267,6 +267,8 @@ def test_install_cuda_torch_picks_channel_by_driver(monkeypatch):
     tts_install._install_cuda_torch(
         ["python"], None, lambda _line: None, lambda: False)
     assert tts_install.CUDA_INDEXES[-1][2] in commands[0]
+    # PyPI 上的 CPU 版版本号可能更高，必须强制重装才能换成 CUDA 版
+    assert "--force-reinstall" in commands[0]
     assert commands[0][-2:] == ["torch", "torchaudio"]
 
 

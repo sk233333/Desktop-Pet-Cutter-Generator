@@ -415,13 +415,15 @@ def _install_cuda_torch(python: list[str], uv: Path | None, log, cancel) -> None
             f"驱动过旧（CUDA {version[0]}.{version[1]}），"
             "GPU 加速至少需要 CUDA 12.4，请更新 NVIDIA 驱动。")
     if uv is not None:
-        base = [str(uv), "pip", "install", "--python", python[0], "-U"]
+        base = [str(uv), "pip", "install", "--python", python[0],
+                "--force-reinstall"]
     else:
-        base = python + ["-m", "pip", "install", "-U"]
+        base = python + ["-m", "pip", "install", "--force-reinstall"]
     last: Exception | None = None
     for name, _needed, index in candidates:
         log(f"安装 CUDA {name} 版 PyTorch（约 2.5 GB，请保持网络与电源连接）…")
         log(f"使用 PyTorch 官方源：{index}")
+        log("强制替换已装的 CPU 版 torch（PyPI 上 CPU 版版本号可能更高）。")
         try:
             _run(base + ["--index-url", index, "torch", "torchaudio"],
                  log, cancel, env=_DEPS_ENV)
