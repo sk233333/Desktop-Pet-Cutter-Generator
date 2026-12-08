@@ -128,11 +128,28 @@ def _site_packages() -> Path | None:
     return None
 
 
+def cuda_marker() -> Path:
+    """CUDA 版 torch 装好并验证通过后的标记；不依赖 torch 内部文件格式。"""
+    return venv_dir() / ".cuda-ok"
+
+
 def gpu_ready() -> bool:
-    """是否已装 CUDA 版 torch；只读 torch/version.py，不导入 torch。"""
+    """是否已装 CUDA 版 torch；只看文件，不导入 torch（导入要几十秒）。
+
+    新版 torch 的 version.py 不再写 ``cuda = ...``，所以先看安装时写的
+    标记，再退回 torch/lib 里的 CUDA 运行库，最后才解析 version.py。
+    """
+    try:
+        if cuda_marker().is_file():
+            return True
+    except OSError:
+        pass
     site = _site_packages()
     if site is None:
         return False
+    lib = site / "torch" / "lib"
+    if any(lib.glob("torch_cuda*.dll")):
+        return True
     try:
         text = (site / "torch" / "version.py").read_text(
             encoding="utf-8", errors="replace")
@@ -437,9 +454,16 @@ def _install_cuda_torch(python: list[str], uv: Path | None, log, cancel) -> None
     else:
         raise RuntimeError(f"CUDA 版 PyTorch 安装失败：{last}")
     log("正在验证 GPU 是否可用（首次导入 torch 可能需要几十秒）…")
+    marker = cuda_marker()
     if cuda_available():
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("ok", encoding="utf-8")
         log("GPU 加速已就绪：召唤桌宠时会自动使用显卡。")
     else:
+        try:
+            marker.unlink()
+        except OSError:
+            pass
         log("CUDA 版 PyTorch 已安装，但当前驱动/显卡不可用，"
             "会回退 CPU 推理；请更新 NVIDIA 驱动后重启应用。")
 

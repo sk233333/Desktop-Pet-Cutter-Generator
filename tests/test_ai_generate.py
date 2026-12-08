@@ -33,6 +33,8 @@ TAG_COMMIT = "b03cdb7"          # tag v0.1 不得移动
 AUTHORIZED = {
     "desktop_pet/manifest_io.py",
     "desktop_pet/manifest.schema.json",
+    # 闭眼覆盖片取色改用环内众数，避免眼白/高光把闭眼涂成白斑
+    "desktop_pet/expr_state.py",
     # 新增 Windows 打包 workflow（不改既有 tests.yml）
     ".github/workflows/build-exe.yml",
     # 推 v* 标签自动构建并发布 Release

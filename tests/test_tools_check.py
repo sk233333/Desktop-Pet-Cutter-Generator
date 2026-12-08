@@ -221,6 +221,25 @@ def test_gpu_ready_reads_torch_version(monkeypatch, tmp_path):
     assert not tts_install.gpu_ready()
 
 
+def test_gpu_ready_accepts_install_marker(monkeypatch, tmp_path):
+    """装好并验证过 CUDA 后写标记，之后不再依赖 torch 内部文件格式。"""
+    venv = tmp_path / "venv"
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(venv))
+    assert not tts_install.gpu_ready()
+    venv.mkdir(parents=True)
+    tts_install.cuda_marker().write_text("ok", encoding="utf-8")
+    assert tts_install.gpu_ready()
+
+
+def test_gpu_ready_detects_cuda_dll_without_version_cuda(monkeypatch, tmp_path):
+    """新版 torch 的 version.py 没有 cuda 字段时，用 CUDA 运行库判定。"""
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(tmp_path / "venv"))
+    lib = tmp_path / "venv" / "Lib" / "site-packages" / "torch" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "torch_cuda.dll").write_bytes(b"")
+    assert tts_install.gpu_ready()
+
+
 def test_install_selected_gpu_installs_cuda_before_deps(monkeypatch, tmp_path):
     """选 GPU 且运行时缺失时：建 venv -> CUDA torch -> 其余依赖，避免重复下 CPU 版。"""
     _isolate(monkeypatch, tmp_path)
@@ -270,6 +289,17 @@ def test_install_cuda_torch_picks_channel_by_driver(monkeypatch):
     # PyPI 上的 CPU 版版本号可能更高，必须强制重装才能换成 CUDA 版
     assert "--force-reinstall" in commands[0]
     assert commands[0][-2:] == ["torch", "torchaudio"]
+
+
+def test_install_cuda_torch_writes_marker_when_gpu_ok(monkeypatch, tmp_path):
+    monkeypatch.setenv("DESKTOP_PET_QWEN_TTS_VENV", str(tmp_path / "venv"))
+    monkeypatch.setattr(tts_install, "_nvidia_cuda_version", lambda: (12, 8))
+    monkeypatch.setattr(tts_install, "_run", lambda *a, **k: None)
+    monkeypatch.setattr(tts_install, "cuda_available", lambda: True)
+    tts_install._install_cuda_torch(
+        ["python"], None, lambda _line: None, lambda: False)
+    assert tts_install.cuda_marker().is_file()
+    assert tts_install.gpu_ready()
 
 
 def test_install_cuda_torch_requires_nvidia_driver(monkeypatch):
