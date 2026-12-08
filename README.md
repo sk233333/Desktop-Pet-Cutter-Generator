@@ -1,16 +1,21 @@
 # 图片转桌宠（Desktop Pet Cutter）
 
+![version](https://img.shields.io/badge/version-v1.0.0-blue)
+
 把一张**白底图片**变成一只会呼吸、会眨眼、眼睛跟着鼠标看的桌面宠物。
 
 不用写代码：装好依赖，运行一条命令，按界面点几下就行。
 默认不联网；AI 对话、语音、本地 MCP 都是可选功能，默认关闭。
 
+v1.0.0 是首个正式版本：抠图、眨眼/视线、分层飘动、多桌宠、语音与下载配置均已稳定，
+Windows / Linux 安装包同时发布。
+
 ## 下载即用（Windows / Linux）
 
-到 [Releases](https://github.com/sk233333/Desktop-Pet-Cutter-Generator/releases/latest) 下载最新压缩包：
+到 [Releases](https://github.com/sk233333/Desktop-Pet-Cutter-Generator/releases/latest) 下载 v1.0.0 压缩包：
 
-- Windows：`DesktopPet-vX.Y.Z-windows.zip`，解压后双击 `DesktopPet.exe`；
-- Linux：`DesktopPet-vX.Y.Z-linux-x86_64.tar.gz`，解压后运行 `DesktopPet`。
+- Windows：`DesktopPet-v1.0.0-windows.zip`，解压后双击 `DesktopPet.exe`；
+- Linux：`DesktopPet-v1.0.0-linux-x86_64.tar.gz`，解压后运行 `DesktopPet`。
 
 程序本体不自带语音模型和 ffmpeg。打开主界面右上角的**下载配置**，
 勾选需要的内容后点「下载所选」：
