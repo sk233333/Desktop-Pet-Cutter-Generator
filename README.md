@@ -5,7 +5,28 @@
 不用写代码：装好依赖，运行一条命令，按界面点几下就行。
 默认不联网；AI 对话、语音、本地 MCP 都是可选功能，默认关闭。
 
-## 三步开始
+## 下载即用（Windows / Linux）
+
+到 [Releases](https://github.com/sk233333/Desktop-Pet-Cutter-Generator/releases/latest) 下载最新压缩包：
+
+- Windows：`DesktopPet-vX.Y.Z-windows.zip`，解压后双击 `DesktopPet.exe`；
+- Linux：`DesktopPet-vX.Y.Z-linux-x86_64.tar.gz`，解压后运行 `DesktopPet`。
+
+程序本体不自带语音模型和 ffmpeg。打开主界面右上角的**下载配置**，
+勾选需要的内容后点「下载所选」：
+
+| 可选部件 | 用途 | 大小 |
+| --- | --- | --- |
+| 语音运行时与依赖 | 让桌宠能说话（独立 venv，不影响系统 Python） | 约 3 GB（含 PyTorch） |
+| 内置音色模型 | 用 9 种内置音色直接朗读 | 约 1–2 GB |
+| 音色克隆模型 | 上传一段参考音频，克隆成自己的声音 | 约 1–2 GB |
+| 音频转换（ffmpeg） | 参考音频/播报格式转换 | 40–90 MB |
+| GPU 加速（CUDA） | 需要 NVIDIA 显卡和驱动，语音推理更快 | 约 2.5 GB |
+
+对话框会自动检测本机已有项（✓/✗）。Windows 上还有「Defender 排除项」，
+一键把数据目录加入白名单，避免首次加载时被杀毒软件反复扫描。
+
+## 从源码运行
 
 需要：Python 3.10+、一张白底图、能正常显示的桌面环境。
 
@@ -54,7 +75,16 @@ python3 desktop_pet/launch.py
 跳过即可。眼睛框只影响眨眼和视线方向，不影响桌宠能不能动。
 
 **支持 Windows 吗？**
-Linux / macOS 实测较多，Windows 可以运行，但语音链路未完整实测。
+支持，提供免安装压缩包。语音链路依赖「下载配置」里安装的独立运行时；
+有 NVIDIA 显卡时建议勾选 GPU 加速，否则会回退 CPU 推理，首次加载明显更慢。
+
+**语音在哪开？**
+先在「下载配置」装好语音运行时和至少一个音色模型，再在桌宠右键菜单 →
+语音里选择音色。模型常驻子进程，第一次加载较慢，之后直接复用。
+
+**生成的文件存在哪？**
+Linux/macOS：`~/.local/share/desktop_pet`；Windows：`%USERPROFILE%\.local\share\desktop_pet`。
+原图在 `source/`，素材在 `assets/`，删除请用界面里的「桌宠空间」。
 
 **会联网或上传我的图片吗？**
 默认不会。只有你主动开启 AI 对话并配置接口后，才会把对话发到你配置的服务。
@@ -73,8 +103,15 @@ desktop_pet/
 ├── ui_app.py         主界面
 ├── cutout_to_pet.py  抠图与素材生成
 ├── pet_window.py     桌宠窗口
-├── assets/           生成的素材，不入库
-└── source/           你的原图，不入库
+├── tts_adapter.py    语音子进程协议（可选）
+├── tts_install.py    语音运行时/模型下载（可选）
+└── ffmpeg_install.py ffmpeg 下载（可选）
+
+~/.local/share/desktop_pet/   运行时数据（不入库）
+├── source/                   你的原图
+├── assets/                   生成的素材
+├── models/                   语音模型
+└── qwen3tts-venv/            语音专用 Python 环境
 ```
 
 ## 想深入一点

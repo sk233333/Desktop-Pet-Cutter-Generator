@@ -2121,6 +2121,7 @@ class ToolsDialog(QDialog):
             "没有管理员权限时会弹 UAC。")
         self.btn_defender.setVisible(sys.platform == "win32")
         self.btn_defender.clicked.connect(self._add_defender)
+        self._checks = 0
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setStyleSheet("color:#7b8798;")
@@ -2187,12 +2188,18 @@ class ToolsDialog(QDialog):
             state.pop("gpu", None)   # 非 Windows 不参与缺失统计
         if report:
             stamp = time.strftime("%H:%M:%S")
+            self._checks += 1
             missing = [key for key, ok in state.items() if not ok]
             self.status.setStyleSheet(
                 "color:#2e7d32;" if not missing else "color:#7b8798;")
-            self.status.setText(
-                f"检测完成（{stamp}）：全部就绪。" if not missing
-                else f"检测完成（{stamp}）：{len(missing)} 项缺失，已默认勾选。")
+            head = f"检测完成（{stamp} · 第 {self._checks} 次）："
+            if not missing:
+                self.status.setText(head + "全部就绪。")
+            else:
+                picked = len(self._selected())
+                tail = (f"已勾选可下载的 {picked} 项。" if picked
+                        else "但当前都无法下载，请先按提示处理。")
+                self.status.setText(head + f"{len(missing)} 项缺失，{tail}")
         self._sync_start()
 
     def _add_defender(self):
