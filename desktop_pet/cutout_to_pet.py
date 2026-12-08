@@ -232,13 +232,35 @@ def load_eyes_sidecar(img_path: Path, shape) -> list[dict] | None:
     except (json.JSONDecodeError, OSError):
         print(f"  [warn] {p.name} 解析失败，忽略眼睛标注")
         return None
-    sw, sh = data.get("image_size", [shape[1], shape[0]])
-    if (int(sw), int(sh)) != (shape[1], shape[0]):
-        print(f"  [warn] {p.name} 尺寸 {sw}×{sh} 与源图 {shape[1]}×{shape[0]} 不符，忽略")
-        return None
+    try:
+        sw, sh = float(data["image_size"][0]), float(data["image_size"][1])
+    except (KeyError, TypeError, ValueError, IndexError):
+        sw, sh = float(shape[1]), float(shape[0])
     eyes = data.get("eyes")
     # 返回 [] 表示“明确标注过、但一只眼都不框”（不眨眼）；None 才回退自动检测
-    return eyes if isinstance(eyes, list) else None
+    if not isinstance(eyes, list):
+        return None
+    if (int(sw), int(sh)) != (shape[1], shape[0]):
+        # 同一张图重新导出成不同分辨率（换大图/换小图）时，标注框按比例
+        # 映射到新尺寸，而不是整份丢掉回退自动检测——自动检测只认深色眼线，
+        # 会把上半只眼当整只眼，下半段落到可移动区域外，看起来「下半只眼不动」。
+        if sw <= 0 or sh <= 0:
+            return None
+        fx, fy = shape[1] / sw, shape[0] / sh
+        print(f"  [warn] {p.name} 尺寸 {int(sw)}×{int(sh)} 与源图 "
+              f"{shape[1]}×{shape[0]} 不符，按比例缩放标注")
+        scaled = []
+        for e in eyes:
+            try:
+                scaled.append({**e,
+                               "x1": float(e["x1"]) * fx,
+                               "y1": float(e["y1"]) * fy,
+                               "x2": float(e["x2"]) * fx,
+                               "y2": float(e["y2"]) * fy})
+            except (KeyError, TypeError, ValueError):
+                continue
+        return scaled
+    return eyes
 
 
 def load_eye_levels(img_path: Path) -> list[str]:
@@ -262,7 +284,7 @@ def load_eye_masks(img_path: Path, shape):
     """读同目录的 <stem>_eyes.png / _eyes_2.png：R/G = 眼眶 mask，B = 高光。
 
     每个文件装两只眼（眼1/眼2 各占一个通道），多余的眼依次放进 _eyes_2.png …
-    尺寸必须和源图一致，否则返回 None（说明标注不是在这张图上做的）。
+    尺寸和源图不一致时按比例缩放到源图尺寸再读（同一张图换了分辨率）。
     """
     paths = []
     first = img_path.with_name(f"{img_path.stem}_eyes.png")
@@ -280,9 +302,15 @@ def load_eye_masks(img_path: Path, shape):
     sockets, hl = [], None
     for p in paths:
         im = cv2.imread(str(p), cv2.IMREAD_COLOR)  # BGR
-        if im is None or im.shape[:2] != shape[:2]:
-            print(f"  [warn] {p.name} 读不到或尺寸与源图不符，忽略眼睛 mask")
+        if im is None:
+            print(f"  [warn] {p.name} 读不到，忽略眼睛 mask")
             continue
+        if im.shape[:2] != shape[:2]:
+            # 源图换过分辨率时，眼眶 mask 跟着最近邻缩放到新尺寸：标注还是
+            # 同一张图上的同一只眼，丢掉会让运行时退回自动检测（只盖住上半眼）
+            print(f"  [warn] {p.name} 尺寸与源图不符，按比例缩放眼睛 mask")
+            im = cv2.resize(im, (shape[1], shape[0]),
+                            interpolation=cv2.INTER_NEAREST)
         b, g, r = im[..., 0], im[..., 1], im[..., 2]
         for ch in (r, g):
             m = ch > 127

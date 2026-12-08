@@ -520,7 +520,8 @@ _PROTECTED_SHA256 = {
     "anim.py": "c20598180ab41f834adf824e26875c85c16d7030aa27e01814803bddde4da85a",
     "arbiter.py": "08d812e95dc46d01e3f31d02fb72bb8b15a7bd7fb6cb02539fda8b3c35a0497d",
     # 新基线（7531ff3）：expr_state.py 恢复零字节保护，joy/sleepy 只做覆盖层
-    "expr_state.py": "ca4e6ee9ab087474b901c35712a09545657a52061395b65e618729fe4b7ba638",
+    # 重订：眼睑颜色采样改为「排除近白高光 + 最大颜色簇众数」，修复半眼/眨眼发白
+    "expr_state.py": "0e7a7cd1b479547692f1208d4b097a17d3e8d8b64aa8751980821405c0a0c58e",
     # v0.3 ①：授权新增 annotation_draft / expr_frames 两个可选字段后重订
     "manifest_io.py": "7f412d175eb5d95f68f387351757d8814b92c26b63c9485ee9e27ff54e3459b9",
     "manifest.schema.json": "216f0099bb7ecdb64ab5a8fe033067dc5ec33133c9e5e7a8c1598c42e74b8de4",

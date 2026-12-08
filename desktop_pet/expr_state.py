@@ -252,12 +252,29 @@ class ExprBank:
         # 所以这里不引入 bgr 参数：调用方不必关心通道序。
         hsv = cv2.cvtColor(np.clip(L['base'][..., :3], 0, 255).astype(np.uint8),
                            cv2.COLOR_RGB2HSV)
-        # 低饱和过滤很重要：眼周是奶油色，但环外还有橙棕头发，
-        # 只按 V 取中位会把头发色混进来，遮挡片会铺成一块脏橙色。
-        skin_px = L['base'][..., :3][ring & (hsv[..., 2] > 170) &
-                                    (hsv[..., 1] < 65)]
-        skin = (np.median(skin_px, axis=0) if len(skin_px) > 30
-                else np.array([235., 235., 240.], np.float32))
+        # 取眼周皮肤色不能只看「低饱和」：眼圈里饱和度最低的往往是眼白、
+        # 高光和透明底（近白），紫色/深色角色的闭眼会盖出一片白眼白。
+        # 改成先排除近白高光，再取环内最大的颜色簇（众数）——皮肤面积
+        # 远大于眼白/腮红/发丝，众数不会被这些零散浅色拉白。
+        ring_px = L['base'][..., :3][ring]
+        ring_s, ring_v = hsv[..., 1][ring], hsv[..., 2][ring]
+        skin = np.array([235., 235., 240.], np.float32)
+        if len(ring_px) > 30:
+            # 先筛掉眼线/眼睑阴影（暗像素）。深色毛发的素材没有亮像素，
+            # 退到较亮的那一半：闭眼仍应是同色系的深色，不能铺白斑。
+            bright = ring_v > 170
+            if int(bright.sum()) < 30:
+                bright = ring_v >= np.percentile(ring_v, 50)
+            px, sat, val = ring_px[bright], ring_s[bright], ring_v[bright]
+            # 近白高光 / 眼白 / 透明底：有足够的其他像素时先排除。
+            keep = ~((val >= 232) & (sat <= 45))
+            if int(keep.sum()) >= 30:
+                px = px[keep]
+            # 量化后取占比最高的颜色簇（q=24 约等于肉眼的一档明度）。
+            keys = (np.clip(px, 0, 255) // 24).astype(np.int32)
+            flat = keys[:, 0] * 10000 + keys[:, 1] * 100 + keys[:, 2]
+            vals, counts = np.unique(flat, return_counts=True)
+            skin = np.median(px[flat == vals[np.argmax(counts)]], axis=0)
         cover = np.zeros((*socket.shape, 4), np.float32)
         cover[..., :3] = skin
         # 只铺在【真眼】上，不是整个 socket：socket 若混进配饰上的装饰眼，
