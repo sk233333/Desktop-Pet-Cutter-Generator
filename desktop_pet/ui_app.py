@@ -2113,7 +2113,7 @@ class ToolsDialog(QDialog):
             rows_box.addWidget(row)
 
         self.btn_detect = QPushButton("一键检测")
-        self.btn_detect.clicked.connect(self._detect)
+        self.btn_detect.clicked.connect(lambda *_: self._detect())
         self.btn_defender = QPushButton("Defender 排除项")
         self.btn_defender.setToolTip(
             "把数据目录（语音运行时、模型、工具）和程序目录加入 "
@@ -2174,10 +2174,15 @@ class ToolsDialog(QDialog):
             row.set_state(bool(state.get(key)))
         if sys.platform == "win32":
             gpu = self.rows.get("gpu")
-            if gpu is not None and not state.get("gpu") \
-                    and not tts_install.gpu_available():
-                gpu.set_unavailable(
-                    "未检测到 NVIDIA 显卡或驱动，无法下载 GPU 加速")
+            if gpu is not None and not state.get("gpu"):
+                if tts_install.gpu_available():
+                    gpu.set_state(False)
+                    gpu.detail.setText(
+                        "当前为 CPU 版 torch，勾选后可换成 CUDA 版"
+                        "（约 2.5 GB）")
+                else:
+                    gpu.set_unavailable(
+                        "未检测到 NVIDIA 显卡或驱动，无法下载 GPU 加速")
         else:
             state.pop("gpu", None)   # 非 Windows 不参与缺失统计
         if report:

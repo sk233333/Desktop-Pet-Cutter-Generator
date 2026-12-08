@@ -306,7 +306,28 @@ def test_tools_dialog_shows_windows_options(monkeypatch, tmp_path):
     dlg.deleteLater()
 
 
-def test_gpu_row_selectable_with_nvidia(monkeypatch, tmp_path):
+def test_detect_button_always_reports_result(monkeypatch, tmp_path):
+    """点「一键检测」后状态栏必须有反馈（clicked 会带 bool 参数）。"""
+    pytest.importorskip("PyQt6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    import ui_app
+
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(tts_install, "probe_parts", lambda: {
+        "runtime": True, "base": True, "custom": True})
+    monkeypatch.setattr(tts_install, "gpu_ready", lambda: False)
+    monkeypatch.setattr(ffmpeg_install, "ffmpeg_ready", lambda: True)
+    dlg = ui_app.ToolsDialog(None)
+    dlg.status.setText("")
+    dlg.btn_detect.click()
+    assert "检测完成" in dlg.status.text()
+    dlg.deleteLater()
+
+
+def test_gpu_row_hints_cpu_torch_when_nvidia_present(monkeypatch, tmp_path):
     pytest.importorskip("PyQt6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtWidgets import QApplication
@@ -324,7 +345,8 @@ def test_gpu_row_selectable_with_nvidia(monkeypatch, tmp_path):
     dlg = ui_app.ToolsDialog(None)
     gpu = dlg.rows["gpu"]
     assert gpu.check.isEnabled()
-    assert not gpu.check.isChecked()
+    assert not gpu.check.isChecked()          # 2.5 GB，默认不勾选
+    assert "CPU 版 torch" in gpu.detail.text()   # 有显卡但还没装 CUDA 版
     gpu.check.setChecked(True)
     assert "gpu" in dlg._selected()
     dlg.deleteLater()
