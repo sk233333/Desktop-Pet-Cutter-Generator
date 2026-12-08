@@ -2032,6 +2032,19 @@ class _ToolRow(QFrame):
             "border-radius:16px;}")
 
 
+    def set_unavailable(self, hint: str):
+        """硬件不满足：显示 ✗ 且禁止勾选。"""
+        self.icon.setText("✗")
+        self.icon.setStyleSheet(
+            "font-size:16px;font-weight:700;color:#d0645a;")
+        self.detail.setText(hint)
+        self.check.setEnabled(False)
+        self.check.setChecked(False)
+        self.setStyleSheet(
+            "QFrame#toolRow{background:#fbfeff;border:2px solid #eaf3fb;"
+            "border-radius:16px;}")
+
+
 class _ToolsWorker(QThread):
     """后台下载勾选的工具，日志逐行回传界面线程。"""
 
@@ -2159,6 +2172,14 @@ class ToolsDialog(QDialog):
             return
         for key, row in self.rows.items():
             row.set_state(bool(state.get(key)))
+        if sys.platform == "win32":
+            gpu = self.rows.get("gpu")
+            if gpu is not None and not state.get("gpu") \
+                    and not tts_install.gpu_available():
+                gpu.set_unavailable(
+                    "未检测到 NVIDIA 显卡或驱动，无法下载 GPU 加速")
+        else:
+            state.pop("gpu", None)   # 非 Windows 不参与缺失统计
         if report:
             missing = [key for key, ok in state.items() if not ok]
             self.status.setStyleSheet(

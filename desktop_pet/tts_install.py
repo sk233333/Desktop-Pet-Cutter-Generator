@@ -160,6 +160,11 @@ def _nvidia_cuda_version() -> tuple[int, int] | None:
     return int(match.group(1)), int(match.group(2))
 
 
+def gpu_available() -> bool:
+    """是否检测到 NVIDIA 显卡与驱动；没有就不允许下载 GPU 加速。"""
+    return _nvidia_cuda_version() is not None
+
+
 def cuda_available() -> bool:
     """装完后实际验证一次：导入 torch 看显卡是否可用（较慢）。"""
     python = tts_adapter.venv_python()
@@ -466,6 +471,10 @@ def install_selected(parts, log=None, cancel=None) -> None:
     wanted = {p for p in parts if p in PARTS or p == "gpu"}
     if not wanted:
         raise ValueError("没有选择要安装的部件")
+    if "gpu" in wanted and not gpu_ready() and not gpu_available():
+        raise RuntimeError(
+            "未检测到 NVIDIA 显卡或驱动，无法安装 GPU 加速。"
+            "请先安装/更新 NVIDIA 驱动，或取消勾选该选项。")
     models = {p for p in wanted if p in ("base", "custom")}
     pending = {p for p in models if not model_ready(p)}
     if (pending or "gpu" in wanted) and not runtime_ready():

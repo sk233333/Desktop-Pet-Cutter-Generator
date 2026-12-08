@@ -250,6 +250,13 @@ def test_install_selected_gpu_skips_when_ready(monkeypatch, tmp_path):
     assert any("跳过" in line for line in logs)
 
 
+def test_install_selected_gpu_requires_nvidia(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(tts_install, "gpu_available", lambda: False)
+    with pytest.raises(RuntimeError, match="NVIDIA"):
+        tts_install.install_selected(["gpu"], lambda _line: None)
+
+
 def test_install_cuda_torch_picks_channel_by_driver(monkeypatch):
     commands: list[list[str]] = []
     monkeypatch.setattr(tts_install, "_nvidia_cuda_version", lambda: (12, 4))
@@ -283,6 +290,7 @@ def test_tools_dialog_shows_windows_options(monkeypatch, tmp_path):
     monkeypatch.setattr(tts_install, "probe_parts", lambda: {
         "runtime": True, "base": True, "custom": True})
     monkeypatch.setattr(tts_install, "gpu_ready", lambda: False)
+    monkeypatch.setattr(tts_install, "gpu_available", lambda: False)
     monkeypatch.setattr(ffmpeg_install, "ffmpeg_ready", lambda: True)
     dlg = ui_app.ToolsDialog(None)
     assert dlg.btn_defender.isVisibleTo(dlg)
@@ -290,7 +298,33 @@ def test_tools_dialog_shows_windows_options(monkeypatch, tmp_path):
     assert gpu.isVisibleTo(dlg)
     assert gpu.icon.text() == "✗"
     assert not gpu.check.isChecked()        # 2.5 GB，默认不勾选
+    assert not gpu.check.isEnabled()        # 没有 NVIDIA 显卡时不能下载
+    assert "NVIDIA" in gpu.detail.text()
     assert "gpu" not in dlg._selected()
+    dlg.deleteLater()
+
+
+def test_gpu_row_selectable_with_nvidia(monkeypatch, tmp_path):
+    pytest.importorskip("PyQt6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    import ui_app
+
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui_app.sys, "platform", "win32")
+    monkeypatch.setattr(tts_install, "probe_parts", lambda: {
+        "runtime": True, "base": True, "custom": True})
+    monkeypatch.setattr(tts_install, "gpu_ready", lambda: False)
+    monkeypatch.setattr(tts_install, "gpu_available", lambda: True)
+    monkeypatch.setattr(ffmpeg_install, "ffmpeg_ready", lambda: True)
+    dlg = ui_app.ToolsDialog(None)
+    gpu = dlg.rows["gpu"]
+    assert gpu.check.isEnabled()
+    assert not gpu.check.isChecked()
+    gpu.check.setChecked(True)
+    assert "gpu" in dlg._selected()
     dlg.deleteLater()
 
 
