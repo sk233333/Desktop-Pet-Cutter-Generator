@@ -252,10 +252,42 @@ def test_install_selected_gpu_installs_cuda_before_deps(monkeypatch, tmp_path):
     monkeypatch.setattr(tts_install, "_create_venv", create_venv)
     monkeypatch.setattr(tts_install, "_install_deps",
                         lambda *a, **k: calls.append("deps"))
-    monkeypatch.setattr(tts_install, "_install_cuda_torch",
-                        lambda *a, **k: calls.append("cuda"))
+    def fake_cuda(*a, **k):
+        calls.append("cuda")
+        tts_install.cuda_marker().parent.mkdir(parents=True, exist_ok=True)
+        tts_install.cuda_marker().write_text("ok", encoding="utf-8")
+
+    monkeypatch.setattr(tts_install, "_install_cuda_torch", fake_cuda)
     tts_install.install_selected(["gpu"], lambda _line: None)
     assert calls == ["venv", "cuda", "deps"]
+
+
+def test_install_selected_reinstalls_cuda_after_deps_clobber(monkeypatch, tmp_path):
+    """依赖里的 -U 把 cu128 换成 CPU 版后，要自动补装一次 CUDA 版。"""
+    _isolate(monkeypatch, tmp_path)
+    calls: list[str] = []
+
+    def create_venv(log, cancel):
+        calls.append("venv")
+        return [str(_fake_python())], None
+
+    def fake_cuda(*a, **k):
+        calls.append("cuda")
+        tts_install.cuda_marker().parent.mkdir(parents=True, exist_ok=True)
+        tts_install.cuda_marker().write_text("ok", encoding="utf-8")
+
+    def fake_deps(*a, **k):
+        calls.append("deps")
+        try:
+            tts_install.cuda_marker().unlink()
+        except OSError:
+            pass
+
+    monkeypatch.setattr(tts_install, "_create_venv", create_venv)
+    monkeypatch.setattr(tts_install, "_install_deps", fake_deps)
+    monkeypatch.setattr(tts_install, "_install_cuda_torch", fake_cuda)
+    tts_install.install_selected(["gpu"], lambda _line: None)
+    assert calls == ["venv", "cuda", "deps", "cuda"]
 
 
 def test_install_selected_gpu_skips_when_ready(monkeypatch, tmp_path):

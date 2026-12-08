@@ -90,6 +90,7 @@ def _apply_pitch(audio, sr: int, semitones: float):
         return audio
     try:
         import librosa
+        import numpy as np
         return librosa.effects.pitch_shift(
             audio, sr=int(sr), n_steps=float(semitones)).astype(np.float32)
     except Exception:                  # noqa: BLE001 —— 尽力而为的可选增强

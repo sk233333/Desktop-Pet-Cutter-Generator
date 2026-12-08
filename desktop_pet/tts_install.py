@@ -521,6 +521,10 @@ def install_selected(parts, log=None, cancel=None) -> None:
                 _install_cuda_torch(python, uv, log, cancel)
                 gpu_done = True
             _install_deps(python, uv, log, cancel)
+            if gpu_done and not gpu_ready():
+                # 依赖里的 -U 可能把 cu128 版 torch 升成镜像上的 CPU 版
+                log("依赖安装覆盖了 CUDA 版 torch，正在重新安装 CUDA 版…")
+                _install_cuda_torch(python, uv, log, cancel)
             marker = deps_marker()
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text("ok", encoding="utf-8")

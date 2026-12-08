@@ -240,6 +240,7 @@ def pick_points(image, box, step, hint, prev=None):
     """在前景/背景上标点（可带上次的点）。返回 [(x,y,label)]；s -> SKIP；ESC -> None。"""
     _init_cjk_font()
     import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
     points = [list(p) for p in prev] if prev else []
     state = {"skip": False, "cancel": False}
 

@@ -445,10 +445,10 @@ class UpgradeWizard(QDialog):
                 lines.append(f"[abort] {cand.id} 落盘失败，后续候选不再执行")
                 break
             rep = mod.verify(cs, self._info.dir, res.merged)
-            lines += [f"[verify] " + ln for ln in rep.lines]
+            lines += ["[verify] " + ln for ln in rep.lines]
             if not rep.ok:
                 rb = rollback(res)
-                lines += [f"[rollback] " + ln for ln in rb.lines]
+                lines += ["[rollback] " + ln for ln in rb.lines]
                 break
             if res.migrated:
                 lines.append("[manifest] v1→v2 迁移 + 补丁（派生字段随之生成）")
