@@ -2102,6 +2102,11 @@ class EntertainmentRoomDialog(QDialog):
             # 同一回复的后续片段：先把上一段补完，再并到同一气泡继续
             self._flush_live_text(live)
             live["text"] = str(live.get("text") or "") + chunk
+            extra_duration = event.get("duration")
+            if isinstance(extra_duration, (int, float)):
+                # 逐句出声后时长要累加，打字节奏才跟得上整段音频
+                live["duration"] = float(live.get("duration") or 0.0) \
+                    + float(extra_duration)
         else:
             live = self._open_live_bubble(event)
             if live is None:

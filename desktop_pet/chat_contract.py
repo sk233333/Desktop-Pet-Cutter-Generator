@@ -15,8 +15,10 @@ import sys
 import time
 from pathlib import Path
 
-MAX_TEXT = 30          # 气泡文本上限
-MAX_RAW_TEXT = 4000    # 解析前先挡住的异常长文本（正常回复远小于它）
+MAX_TEXT = 30          # 回复字数默认上限（可在桌宠设置里改）
+MIN_TEXT = 10
+MAX_TEXT_CUSTOM = 10000
+MAX_RAW_TEXT = 12000   # 解析前先挡住的异常长文本（要容得下 10000 字正文）
 DEFAULT_REPLY = {"text": "…", "emotion": "normal", "action": "none"}
 # 语义提示只允许封闭覆盖层键；它只改变取图，不改变状态名 / 词表。
 MOOD_KEYS = ("joy", "sleepy", "angry", "sad", "shy")
@@ -46,6 +48,8 @@ _DEFAULT_CHAT = {
     "voice": False,       # AI 回复朗读；需先在桌宠空间选好音色，默认关
     "timeout_ms": 8000,
     "max_tokens": 512,
+    "reply_chars": MAX_TEXT,  # 单条回复字数上限，默认 30
+
     "history": 10,
     "json_mode": "object",
     "retry": 0,           # 失败重试次数（默认关）；已吐字不再重试
@@ -77,6 +81,15 @@ def _default_copy(default) -> dict | None:
     return None if default is None else dict(default)
 
 
+def clamp_reply_chars(value, default: int = MAX_TEXT) -> int:
+    """把回复字数上限夹到 [10, 10000]；非法值回落到 default。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        n = int(default)
+    return max(MIN_TEXT, min(MAX_TEXT_CUSTOM, n))
+
+
 def _now_line(now=None) -> str:
     """本地时间一行，带星期；模型没有实时时钟，必须由 prompt 提供。"""
     t = time.localtime() if now is None else time.localtime(now)
@@ -86,20 +99,23 @@ def _now_line(now=None) -> str:
 
 def build_system_prompt(persona: dict, allowed: dict, memories=None,
                         now=None, persona_block: str = "",
-                        relation_block: str = "", lore_block: str = "") -> str:
+                        relation_block: str = "", lore_block: str = "",
+                        max_text: int = MAX_TEXT) -> str:
     """按运行时词表拼 system prompt；词表为空时只留 normal / none。
 
     `persona_block` 是用户自备的只读人设卡（见 persona_card.py），
     `relation_block` / `lore_block` 是 v0.5.0 的心数纯值与故事命中段。
     三段都为空时 prompt 与 v0.4.0 完全一致；固定顺序为
     persona → relation → lore → 当前时间。
+    `max_text` 是单条回复的字数上限（默认 30，桌宠设置里可改）。
     """
     p = persona if isinstance(persona, dict) else {}
     name = str(p.get("name") or "桌宠")
     persona_text = str(p.get("persona") or "")
     story = str(p.get("story") or "").strip()
     story_line = f"故事背景：{story}\n" if story else ""
-    style = str(p.get("style") or "一句口语，不超过 30 字")
+    limit = clamp_reply_chars(max_text)
+    style = str(p.get("style") or f"一句口语，不超过 {limit} 字")
     card_block = str(persona_block or "").strip()
     card_block = f"\n{card_block}\n" if card_block else ""
     extra_block = ""
@@ -138,7 +154,7 @@ def build_system_prompt(persona: dict, allowed: dict, memories=None,
         f"mood_hint 只能从以下值里选或省略：{'、'.join(MOOD_KEYS)}\n"
         "remember 只在用户明确要求记住时填写，否则省略；不要写入聊天全文。\n"
         "你不会眨眼，眨眼由宠物自己控制；不要试图指挥眨眼。\n"
-        "text 超过 30 字自行截断。\n"
+        f"text 超过 {limit} 字自行截断。\n"
     )
 
 
@@ -200,6 +216,17 @@ def parse_json_reply(raw: str, default=None) -> dict | None:
         got = safe_parse(cand.strip(), None)
         if got is not None:
             return got
+    # 模型偶尔把回复包进数组（[{"text":…}, …]）：取第一个像回复的元素
+    try:
+        loaded = json.loads(text)
+    except (TypeError, ValueError):
+        loaded = None
+    if isinstance(loaded, list):
+        for item in loaded:
+            if isinstance(item, dict):
+                got = safe_parse(json.dumps(item, ensure_ascii=False), None)
+                if got is not None:
+                    return got
     return _default_copy(default)
 
 
@@ -239,6 +266,69 @@ def partial_text(raw: str) -> str:
     except ValueError:
         return (frag.replace("\\n", "\n").replace("\\t", "\t")
                 .replace('\\"', '"').replace("\\\\", "\\"))
+
+
+_EMOTION_KEY = re.compile(r'"emotion"\s*:\s*"([^"\\]{1,40})"')
+_ACTION_KEY = re.compile(r'"action"\s*:\s*"([^"\\]{1,40})"')
+_MOOD_KEY = re.compile(r'"mood_hint"\s*:\s*"([^"\\]{1,20})"')
+
+
+def salvage_reply(raw: str) -> dict | None:
+    """解析失败时的兜底：从残缺 JSON 里抠出 text / emotion / action。
+
+    模型偶尔把对象写成 ``[("text":"…","emotion":"normal","action":"none")]``
+    这类括号错位的形式，严格解析整体失败。此时若把原文当正文，气泡和朗读
+    都会把 emotion 字段一起带出来，所以先按 `text` 字段抠正文，抠不到才
+    退回整段原文。空输入返回 None。
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = partial_text(raw).strip() if _TEXT_KEY.search(raw) else ""
+    if not text:
+        text = raw.strip()
+    if not text:
+        return None
+    out = {"text": text[:MAX_RAW_TEXT], "emotion": "normal", "action": "none"}
+    m = _EMOTION_KEY.search(raw)
+    if m:
+        out["emotion"] = m.group(1)
+    m = _ACTION_KEY.search(raw)
+    if m:
+        out["action"] = m.group(1)
+    m = _MOOD_KEY.search(raw)
+    if m and m.group(1) in MOOD_KEYS:
+        out["mood_hint"] = m.group(1)
+    return out
+
+
+def model_history(history) -> list[dict]:
+    """把本地多轮记录转成发给模型的 messages。
+
+    本地 / 聊天记录里的 assistant 存的是纯正文，但 prompt 要求每轮都输出
+    JSON。历史里的 assistant 若直接发纯文本，长对话后模型会跟着模仿成数组
+    或残缺 JSON（[6]、["杂口" \\t]），把正文丢掉；这里统一回包成
+    ``{"text": …, "emotion": "normal", "action": "none"}`` 保持示例一致。
+    """
+    out: list[dict] = []
+    for m in history or []:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "")
+        content = str(m.get("content") or "")
+        if role == "assistant":
+            got = None
+            if content.strip()[:1] in ("{", "["):
+                got = parse_json_reply(content, None)
+            if got is not None and str(got.get("text") or "").strip():
+                wrap = {k: got.get(k) for k in ("text", "emotion", "action")}
+                if got.get("mood_hint"):
+                    wrap["mood_hint"] = got["mood_hint"]
+                content = json.dumps(wrap, ensure_ascii=False)
+            else:
+                content = json.dumps({"text": content, "emotion": "normal",
+                                      "action": "none"}, ensure_ascii=False)
+        out.append({"role": role, "content": content})
+    return out
 
 
 def bubble_chars(cfg: dict) -> int:
@@ -645,9 +735,11 @@ def apply_pet_chat_profile(sku: str, stem: str, entry: dict, path=None) -> dict:
     key_file = str(entry.get("key_file") or "").strip()
     if key_file:
         chat["key_file"] = key_file
-    # 换接口不重置这只桌宠单独设过的 token 上限
+    # 换接口不重置这只桌宠单独设过的 token 上限 / 回复字数
     if isinstance(prev.get("max_tokens"), int) and prev["max_tokens"] > 0:
         chat["max_tokens"] = prev["max_tokens"]
+    if prev.get("reply_chars") is not None:
+        chat["reply_chars"] = prev["reply_chars"]
     # 联网搜索开关同理
     if prev.get("search") is not None:
         chat["search"] = prev["search"]
@@ -707,6 +799,39 @@ def write_pet_max_tokens(sku: str, stem: str, value, path=None) -> dict:
     own = dict(own) if isinstance(own, dict) else {}
     chat = dict(own.get("chat")) if isinstance(own.get("chat"), dict) else {}
     chat["max_tokens"] = clamp_max_tokens(value)
+    own["chat"] = chat
+    pets[stem] = own
+    slot["pets"] = pets
+    skus[sku] = slot
+    save_agent_config(cfg, path)
+    return cfg
+
+
+def pet_reply_chars(cfg: dict, sku: str = "", stem: str = "") -> int:
+    """这只桌宠的回复字数上限：自己设过用自己的，否则用全局，默认 30。"""
+    own = pet_entry(cfg, sku, stem).get("chat")
+    own = own if isinstance(own, dict) else {}
+    if own.get("reply_chars") is not None:
+        return clamp_reply_chars(own.get("reply_chars"))
+    chat = cfg.get("chat") if isinstance(cfg, dict) else None
+    chat = chat if isinstance(chat, dict) else {}
+    return clamp_reply_chars(chat.get("reply_chars"))
+
+
+def write_pet_reply_chars(sku: str, stem: str, value, path=None) -> dict:
+    """只改这只桌宠的回复字数上限；不动接口 / 人设 / 其它桌宠。"""
+    sku, stem = str(sku or ""), str(stem or "")
+    if not sku or not stem:
+        raise ValueError("缺少 sku 或 stem")
+    cfg = load_agent_config(path)
+    skus = cfg.setdefault("skus", {})
+    raw = skus.get(sku)
+    slot = dict(raw) if isinstance(raw, dict) else {}
+    pets = dict(_pets_slot(slot))
+    own = pets.get(stem)
+    own = dict(own) if isinstance(own, dict) else {}
+    chat = dict(own.get("chat")) if isinstance(own.get("chat"), dict) else {}
+    chat["reply_chars"] = clamp_reply_chars(value)
     own["chat"] = chat
     pets[stem] = own
     slot["pets"] = pets

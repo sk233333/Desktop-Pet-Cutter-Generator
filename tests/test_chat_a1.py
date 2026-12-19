@@ -345,7 +345,9 @@ def test_cumulative_stream_yields_only_new_suffix(monkeypatch):
     "not json",
     "[1, 2]",
     '{"text": 1, "emotion": "normal", "action": "none"}',
-    json.dumps({"text": "x" * 5000, "emotion": "normal", "action": "none"}),
+    # 超过解析前长文上限（上限跟着「回复字数」可到 1 万字）
+    json.dumps({"text": "x" * (cc.MAX_RAW_TEXT + 100),
+                "emotion": "normal", "action": "none"}),
 ])
 def test_safe_parse_invalid_falls_back_to_default(raw):
     assert cc.safe_parse(raw) == cc.DEFAULT_REPLY
@@ -559,6 +561,62 @@ def test_build_system_prompt_injects_current_time():
     # 元信息以纯值注入：不写「以它为准 / 不要自己推算」这类任务框架字样
     assert "以「当前时间」为准" not in prompt
     assert "不要自己推算" not in prompt
+
+
+def test_build_system_prompt_reply_limit_follows_setting():
+    """字数上限可配：prompt 里的默认值与截断句都跟着设置走。"""
+    prompt = cc.build_system_prompt(
+        {"name": "小灰", "persona": "话少"}, {"emotion": ["normal"]},
+        max_text=60)
+    assert "不超过 60 字" in prompt
+    assert "超过 60 字自行截断" in prompt
+    default = cc.build_system_prompt(
+        {"name": "小灰"}, {"emotion": ["normal"]})
+    assert "超过 30 字自行截断" in default
+
+
+def test_parse_json_reply_accepts_array_wrapped_objects():
+    """模型偶尔把回复包进数组；取第一个像回复的元素，别整段当垃圾。"""
+    raw = ('[{"text":"行行行。","emotion":"shy","action":"nod"},'
+           ' {"text":"第二条"}]')
+    got = cc.parse_json_reply(raw, None)
+    assert got["text"] == "行行行。" and got["emotion"] == "shy"
+
+
+def test_model_history_wraps_assistant_as_json():
+    """历史 assistant 按 JSON 形态回传：纯文本历史会让模型输出退化成数组。"""
+    got = cc.model_history([
+        {"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "你好呀"},
+    ])
+    assert got[0] == {"role": "user", "content": "你好"}
+    assert json.loads(got[1]["content"]) == {
+        "text": "你好呀", "emotion": "normal", "action": "none"}
+    # 旧记录里存成数组形态的回复也归一成单个对象并保留表情
+    got2 = cc.model_history([{
+        "role": "assistant",
+        "content": '[{"text": "行", "emotion": "smile", "action": "none"}]',
+    }])
+    assert json.loads(got2[0]["content"]) == {
+        "text": "行", "emotion": "smile", "action": "none"}
+    # 桌宠发消息前必须过这一层
+    src = (ROOT / "desktop_pet" / "pet_window.py").read_text(encoding="utf-8")
+    assert "model_history(history)" in src
+
+
+def test_salvage_reply_only_keeps_text_and_fields():
+    """括号错位的假 JSON 不能让 emotion 跟着正文一起被念出来。"""
+    raw = ('[("text":"不行，我尽量说清楚。","emotion":"shy",'
+           '"action":"none")]')
+    got = cc.salvage_reply(raw)
+    assert got["text"] == "不行，我尽量说清楚。"
+    assert got["emotion"] == "shy"
+    assert "emotion" not in got["text"]
+    assert cc.salvage_reply("   ") is None
+    # 纯文本回复照原样返回，不能像 partial_text 那样只留末尾 30 字
+    plain = ("这是一段没有 JSON 的普通回复，长度明显超过三十个字符，"
+             "用来确认兜底时不会把尾巴截掉。")
+    assert cc.salvage_reply(plain)["text"] == plain
 
 
 def test_arbiter_rejects_agent_source_and_timeline_wins():

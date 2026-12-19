@@ -524,15 +524,16 @@ def test_cache_key_stable_and_cache_dir_env(tmp_path, monkeypatch):
     assert tts_adapter.cache_dir() == tmp_path
 
 
-def test_play_reports_full_text_before_audio(tmp_path, monkeypatch):
-    """整段连续合成、播放前回调全文与时长，界面据此逐字显示。"""
+def test_play_streams_sentence_by_sentence(tmp_path, monkeypatch):
+    """按句合成：第一句合成完就播，后面的句子边播边合成。"""
     monkeypatch.setattr(tts_adapter, "cache_dir", lambda: tmp_path / "cache")
-    source = tmp_path / "synth.wav"
-    _write_wav(source, seconds=0.1, lead=0.0)
+    counter = {"n": 0}
 
     def fake_request(payload, timeout=180.0):
-        _write_wav(source, seconds=0.1, lead=0.0)
-        return {"ok": True, "wav": str(source)}
+        counter["n"] += 1                # 后台预取与播放并发，每次给新文件
+        fresh = tmp_path / f"synth{counter['n']}.wav"
+        _write_wav(fresh, seconds=0.1, lead=0.0)
+        return {"ok": True, "wav": str(fresh)}
 
     events: list[tuple] = []
     monkeypatch.setattr(tts_adapter._WORKER, "request", fake_request)
@@ -542,18 +543,45 @@ def test_play_reports_full_text_before_audio(tmp_path, monkeypatch):
 
     player = tts_adapter.QwenTTSPlayer(
         {"mode": "custom", "speaker_id": "Aiden", "lang": "Chinese"})
+    errors: list[Exception] = []
     ok = player.play(
         "第一句。第二句！",
         on_chunk=lambda i, chunk, total, duration: events.append(
-            ("chunk", i, chunk, total, duration)))
+            ("chunk", i, chunk, total, duration)),
+        on_error=errors.append)
 
-    assert ok is True
-    assert len(events) == 2
-    kind, index, chunk, total, duration = events[0]
-    assert (kind, index, chunk, total) == (
-        "chunk", 0, "第一句。第二句！", 1)
-    assert duration == pytest.approx(0.1, abs=0.02)   # 整段一个音频，不再逐句
-    assert events[1] == ("play",)
+    assert ok is True, errors
+    assert [event[0] for event in events] == ["chunk", "play", "chunk", "play"]
+    first = events[0]
+    assert (first[0], first[1], first[2], first[3]) == (
+        "chunk", 0, "第一句。", 2)
+    assert first[4] == pytest.approx(0.1, abs=0.02)
+    second = events[2]
+    assert (second[1], second[2], second[3]) == (1, "第二句！", 2)
+
+
+def test_prewarm_covers_every_sentence(tmp_path, monkeypatch):
+    """预热按句切分，播放时逐句命中缓存，不再请求模型。"""
+    monkeypatch.setattr(tts_adapter, "cache_dir", lambda: tmp_path / "cache")
+    calls: list[str] = []
+    counter = {"n": 0}
+
+    def fake_request(payload, timeout=180.0):
+        calls.append(payload["text"])
+        counter["n"] += 1
+        fresh = tmp_path / f"synth{counter['n']}.wav"
+        _write_wav(fresh, seconds=0.1, lead=0.0)
+        return {"ok": True, "wav": str(fresh)}
+
+    monkeypatch.setattr(tts_adapter._WORKER, "request", fake_request)
+    monkeypatch.setattr(tts_adapter, "_play_wav", lambda path, stop: True)
+
+    player = tts_adapter.QwenTTSPlayer(
+        {"mode": "custom", "speaker_id": "Aiden", "lang": "Chinese"})
+    assert player.prewarm("第一句。第二句！") is True
+    assert calls == ["第一句。", "第二句！"]
+    assert player.play("第一句。第二句！") is True
+    assert calls == ["第一句。", "第二句！"]
 
 
 def test_prewarm_synthesizes_once_then_play_hits_cache(tmp_path, monkeypatch):

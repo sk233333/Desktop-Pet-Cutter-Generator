@@ -18,7 +18,8 @@ from PyQt6.QtCore import QThread, pyqtSignal
 try:
     from .agent_core import loop_config, parse_step_reply, run_loop
     from .chat_contract import (bubble_chars, build_system_prompt, clamp,
-                                parse_json_reply, retry_attempts)
+                                parse_json_reply, pet_reply_chars,
+                                retry_attempts, salvage_reply)
     from .chat_history_store import append_turn, pet_key
     from .chat_provider import SEARCH_TOOL, complete_once, stream_chat
     from .memory_store import append_memory
@@ -33,7 +34,8 @@ try:
 except ImportError:  # 直接以脚本 / 平铺 sys.path 运行时
     from agent_core import loop_config, parse_step_reply, run_loop
     from chat_contract import (bubble_chars, build_system_prompt, clamp,
-                               parse_json_reply, retry_attempts)
+                               parse_json_reply, pet_reply_chars,
+                               retry_attempts, salvage_reply)
     from chat_history_store import append_turn, pet_key
     from chat_provider import SEARCH_TOOL, complete_once, stream_chat
     from memory_store import append_memory
@@ -233,7 +235,9 @@ class ChatWorker(QThread):
             print(f"[usage] {line}", file=sys.stderr)
         self._save_turn(reply)
         self._after_turn(reply)
-        limit = max(bubble_chars(self.cfg), min(400, len(text)))
+        # 正文截断跟着「回复字数」设置走，不能再用写死的 400 字挡回去
+        limit = max(bubble_chars(self.cfg),
+                    pet_reply_chars(self.cfg, self.sku, self.stem))
         self.done.emit(clamp(reply, self.allowed, limit))
 
     def _save_turn(self, reply: dict):
@@ -320,7 +324,8 @@ class ChatWorker(QThread):
         sys_msg = build_system_prompt(
             self.persona, self.allowed, memories,
             persona_block=persona_text,
-            relation_block=rel_block, lore_block=lore_block)
+            relation_block=rel_block, lore_block=lore_block,
+            max_text=pet_reply_chars(self.cfg, self.sku, self.stem))
         mode, forced = web_search_mod.turn_mode(
             self.cfg, self.sku, self.stem, user_text)
         messages = self.messages
@@ -438,7 +443,8 @@ class ChatWorker(QThread):
         messages = list(messages or self.messages)
         if prefetched.strip():
             # 工具判断轮已经拿到正文（模型认为不需要搜），直接落点，不再请求
-            reply = parse_json_reply(prefetched, None)
+            reply = parse_json_reply(prefetched, None) \
+                or salvage_reply(prefetched)
             if reply is None:
                 reply = {"text": prefetched.strip(), "emotion": "normal",
                          "action": "none"}
@@ -454,7 +460,7 @@ class ChatWorker(QThread):
             try:
                 raw = self._collect(sys_msg, messages, emit=True,
                                     emitted=emitted)
-                reply = parse_json_reply(raw, None)
+                reply = parse_json_reply(raw, None) or salvage_reply(raw)
                 if reply is None:
                     # 模型偶尔无视 json_mode，直接回普通文本（或带引用说明）：
                     # 按正文显示，表情回中性，不把整轮对话判成失败。
@@ -496,7 +502,7 @@ class ChatWorker(QThread):
                 ])
             raw = self._collect(sys_msg, extra, emit=(index == 0),
                                 emitted=[False])
-            reply = parse_step_reply(raw)
+            reply = parse_step_reply(raw) or salvage_reply(raw) or {}
             if not reply:
                 # 非 JSON 回复按普通正文继续，不中断整轮
                 plain = raw.strip()

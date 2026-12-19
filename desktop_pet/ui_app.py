@@ -1495,10 +1495,11 @@ class AIPanelDialog(QDialog):
         if not text or self._worker is not None:
             return
         try:
-            from .chat_contract import chat_enabled, load_agent_config
+            from .chat_contract import (chat_enabled, load_agent_config,
+                                        model_history)
             from .chat_worker import ChatWorker
         except ImportError:
-            from chat_contract import chat_enabled, load_agent_config
+            from chat_contract import chat_enabled, load_agent_config, model_history
             from chat_worker import ChatWorker
         cfg = load_agent_config()
         if not chat_enabled(cfg):
@@ -1517,7 +1518,7 @@ class AIPanelDialog(QDialog):
         except (TypeError, ValueError):
             keep = 20
         history = self._history[-keep:] if keep else []
-        messages = history + [{"role": "user", "content": text}]
+        messages = model_history(history) + [{"role": "user", "content": text}]
 
         self._append(f"你：{text}")
         self.input.clear()
@@ -5311,11 +5312,11 @@ class PetSpaceWindow(QWidget):
         """卡片右上角人设菜单：接口 / 人设 / 音色 / token 上限 / 聊天记录。"""
         try:
             from .chat_contract import (load_agent_config, pet_chat_override,
-                                        pet_max_tokens)
+                                        pet_max_tokens, pet_reply_chars)
             from .model_profiles import load_profiles
         except ImportError:
             from chat_contract import (load_agent_config, pet_chat_override,
-                                       pet_max_tokens)
+                                       pet_max_tokens, pet_reply_chars)
             from model_profiles import load_profiles
         sku = out_dir.name
         stem = str(item.get("stem") or "")
@@ -5351,6 +5352,10 @@ class PetSpaceWindow(QWidget):
         cur_tokens = pet_max_tokens(cfg, sku, stem)
         act_tok = menu.addAction(f"限制 Token…（{cur_tokens}）")
         act_tok.setToolTip("给这只桌宠设单次回复的 token 上限")
+        cur_chars = pet_reply_chars(cfg, sku, stem)
+        act_chars = menu.addAction(f"回复字数…（{cur_chars}）")
+        act_chars.setToolTip("这只桌宠单条回复最多说多少字，默认 30；"
+                             "只影响说话长短，不影响 token 上限")
         cur_search = bool(override.get("search", chat.get("search")))
         act_search = menu.addAction(
             ("✓ " if cur_search else "") + "服务端联网…")
@@ -5384,6 +5389,8 @@ class PetSpaceWindow(QWidget):
             self._voice_one(out_dir, item)
         elif act == act_tok:
             self._limit_tokens(sku, stem, cur_tokens)
+        elif act == act_chars:
+            self._limit_words(sku, stem, cur_chars)
         elif act == act_search:
             self._toggle_search(sku, stem, cur_search)
         elif act == act_web:
@@ -5424,6 +5431,26 @@ class PetSpaceWindow(QWidget):
             QMessageBox.warning(self, "限制 Token", f"写入失败：{exc}")
             return
         self.owner._log(f"[桌宠空间] {sku}/{stem} token 上限 = {value}")
+
+    def _limit_words(self, sku: str, stem: str, current: int):
+        """只改这只桌宠的单条回复字数上限（写进 prompt），默认 30。"""
+        try:
+            from .chat_contract import (MAX_TEXT_CUSTOM, MIN_TEXT,
+                                        write_pet_reply_chars)
+        except ImportError:
+            from chat_contract import (MAX_TEXT_CUSTOM, MIN_TEXT,
+                                       write_pet_reply_chars)
+        value, ok = QInputDialog.getInt(
+            self, "回复字数", "单条回复最多多少字：", int(current),
+            MIN_TEXT, MAX_TEXT_CUSTOM, 1)
+        if not ok:
+            return
+        try:
+            write_pet_reply_chars(sku, stem, value)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "回复字数", f"写入失败：{exc}")
+            return
+        self.owner._log(f"[桌宠空间] {sku}/{stem} 回复字数上限 = {value}")
 
     def _toggle_search(self, sku: str, stem: str, current: bool):
         """联网搜索：已开则直接关；未开先发 1-token 探测，成功才写入。"""

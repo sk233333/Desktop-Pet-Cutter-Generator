@@ -96,6 +96,32 @@ def test_v035_pet_max_tokens_isolated_and_kept_on_rebind(tmp_path):
     assert cc.pet_max_tokens(cfg, "cat", "a") == cc.MIN_MAX_TOKENS
 
 
+def test_v050_pet_reply_chars_default_isolated_and_clamped(tmp_path):
+    """回复字数上限按桌宠独立，默认 30；换接口不丢，超范围夹到 [10, 200]。"""
+    import chat_contract as cc
+
+    p = tmp_path / "agent.json"
+    cfg = cc.load_agent_config(p)
+    assert cc.pet_reply_chars(cfg, "cat", "a") == cc.MAX_TEXT
+
+    cc.apply_pet_chat_profile("cat", "a", {
+        "base_url": "https://x.invalid/v1", "model": "ma"}, p)
+    cfg = cc.write_pet_reply_chars("cat", "a", 60, p)
+    assert cc.pet_reply_chars(cfg, "cat", "a") == 60
+    assert cc.pet_reply_chars(cfg, "cat", "b") == cc.MAX_TEXT  # 别只桌宠不受影响
+
+    cfg = cc.apply_pet_chat_profile("cat", "a", {
+        "base_url": "https://y.invalid/v1", "model": "m2"}, p)
+    assert cc.pet_reply_chars(cfg, "cat", "a") == 60           # 换接口不丢
+
+    cfg = cc.write_pet_reply_chars("cat", "a", cc.MAX_TEXT_CUSTOM, p)
+    assert cc.pet_reply_chars(cfg, "cat", "a") == 10000   # 上限允许 1 万字
+    cfg = cc.write_pet_reply_chars("cat", "a", 99999, p)
+    assert cc.pet_reply_chars(cfg, "cat", "a") == cc.MAX_TEXT_CUSTOM
+    cfg = cc.write_pet_reply_chars("cat", "a", 1, p)
+    assert cc.pet_reply_chars(cfg, "cat", "a") == cc.MIN_TEXT
+
+
 def test_v035_env_override_and_bad_json(tmp_path, monkeypatch):
     p = tmp_path / "profiles.json"
     p.write_text("{bad", encoding="utf-8")

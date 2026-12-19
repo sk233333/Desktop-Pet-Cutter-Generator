@@ -559,38 +559,88 @@ class QwenTTSPlayer:
     def play(self, text: str, sku: str = "", *, token=None,
              on_mark=None, on_chunk=None, on_done=None,
              on_error=None) -> bool:
-        """整段合成、连续播放；命中本地缓存就不再请求模型。
+        """按句合成、边合成边播；命中本地缓存就不再请求模型。
 
-        ``on_chunk(index, chunk, total, duration)`` 在音频开始播放前回调
-        一次（``index=0``、``chunk`` 为全文、``total=1``、``duration`` 为
-        音频秒数），界面据此按播放时长逐字显示文字。成功返回 True，任何
-        环境缺失 / 播放失败都返回 False。
+        第一句合成完就出声，后面的句子在播放期间由后台线程继续合成，
+        所以首字音只等一句的时间。``on_chunk(index, chunk, total, duration)``
+        在每段音频开始播放前回调一次：``index`` 从 0 开始，``chunk`` 为该句
+        正文，``total`` 为句子总数，``duration`` 为这段音频秒数；界面据此
+        按播放时长逐字显示文字。成功返回 True，任何环境缺失 / 播放失败都
+        返回 False。
         """
         del sku, token                 # token 由门禁持有，播放器只回报事件
         self._stop = False
-        temp_files: list[str] = []
+        pieces = split_sentences(text, limit=60)
+        if not pieces:
+            if callable(on_error):
+                on_error(ValueError("待合成文本为空"))
+            return False
+        total = len(pieces)
+        ready: dict[int, tuple[str, str, list[str], bool]] = {}
+        failed: dict[int, Exception] = {}
+        cond = threading.Condition()
+
+        def _drop(temps: list[str]) -> None:
+            for temp in temps:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
+
+        def fetch() -> None:
+            """后台按顺序合成；播放到哪算到哪，被打断就收手。"""
+            for index, piece in enumerate(pieces):
+                if self._stop:
+                    return
+                try:
+                    result = self._ensure_audio(piece)
+                except Exception as exc:      # noqa: BLE001 —— 交给播放线程
+                    with cond:
+                        failed[index] = exc
+                        cond.notify_all()
+                    return
+                if self._stop:
+                    _drop(result[2])
+                    return
+                with cond:
+                    ready[index] = result
+                    cond.notify_all()
+
+        threading.Thread(target=fetch, name="pet-tts-prefetch",
+                         daemon=True).start()
         try:
-            path, plain, temp_files, _cached = self._ensure_audio(text)
-            if self._stop:         # 合成期间被打断：不再播放
-                return False
-            if callable(on_chunk):
-                on_chunk(0, plain, 1, wav_duration(path))
-            if callable(on_mark):
-                on_mark()
-            if not _play_wav(path, lambda: self._stop):
-                raise RuntimeError(
-                    "播放失败：没有可用音频设备或播放器"
-                    "（paplay / ffplay / aplay / afplay）")
+            for index in range(total):
+                with cond:
+                    while (index not in ready and index not in failed
+                           and not self._stop):
+                        cond.wait(0.2)
+                    if self._stop:     # 合成 / 播放期间被打断：不再出声
+                        return False
+                    if index in failed:
+                        raise failed[index]
+                    path, plain, temps, _cached = ready.pop(index)
+                try:
+                    if callable(on_chunk):
+                        on_chunk(index, plain, total, wav_duration(path))
+                    if index == 0 and callable(on_mark):
+                        on_mark()
+                    if not _play_wav(path, lambda: self._stop):
+                        raise RuntimeError(
+                            "播放失败：没有可用音频设备或播放器"
+                            "（paplay / ffplay / aplay / afplay）")
+                finally:
+                    _drop(temps)
         except Exception as exc:       # noqa: BLE001 —— 播放失败只回错误
             if callable(on_error):
                 on_error(exc)
             return False
         finally:
-            for temp in temp_files:
-                try:
-                    os.unlink(temp)
-                except OSError:
-                    pass
+            self._stop = True          # 让后台线程停下，并清掉没播的临时文件
+            with cond:
+                leftovers = list(ready.values())
+                ready.clear()
+            for _path, _plain, temps, _cached in leftovers:
+                _drop(temps)
         if callable(on_done):
             on_done()
         return True
@@ -598,18 +648,25 @@ class QwenTTSPlayer:
     def prewarm(self, text: str) -> bool:
         """只合成到缓存、不出声；供下一条发言提前准备音频。
 
+        按与 ``play`` 相同的切句粒度预热，播放时才能逐句命中缓存。
         缓存不可写时预热没有意义（临时文件马上要删），返回 False，
         播放时会照常现合成。
         """
-        try:
-            _path, _plain, temp_files, cached = self._ensure_audio(text)
-        except Exception:              # noqa: BLE001 —— 预热失败留给播放时重试
+        pieces = split_sentences(text, limit=60)
+        if not pieces:
             return False
-        for temp in temp_files:
+        cached = True
+        for piece in pieces:
             try:
-                os.unlink(temp)
-            except OSError:
-                pass
+                _path, _plain, temp_files, hit = self._ensure_audio(piece)
+            except Exception:          # noqa: BLE001 —— 预热失败留给播放时重试
+                return False
+            for temp in temp_files:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
+            cached = cached and hit
         return cached
 
     def warm(self) -> bool:

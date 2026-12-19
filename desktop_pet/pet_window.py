@@ -2285,12 +2285,15 @@ class PetWindow(QWidget):
         except (TypeError, ValueError):
             keep = 20
         history = self._chat_history[-keep:] if keep else []
-        messages = history + [{"role": "user", "content": text}]
         # 每次发送重读 agent.json：在桌宠空间改完 SKU 人设无需重启桌宠
         try:
-            from .chat_contract import load_agent_config, resolve_persona
+            from .chat_contract import (load_agent_config, model_history,
+                                        resolve_persona)
         except ImportError:
-            from chat_contract import load_agent_config, resolve_persona
+            from chat_contract import (load_agent_config, model_history,
+                                       resolve_persona)
+        # assistant 历史要按模型要求的 JSON 形态回传，纯文本会带坏格式
+        messages = model_history(history) + [{"role": "user", "content": text}]
         self._chat_cfg = load_agent_config()
         persona = resolve_persona(self._chat_cfg, self.sku, self.stem)
         try:
@@ -2318,9 +2321,14 @@ class PetWindow(QWidget):
         self._chat_buf += token
         self._hold_chat_window()
         self._mark_speaking(0.8)
-        if self._voice_reply_on():
-            return                     # 语音模式：等音频开始再弹气泡
         # 流式内容是 JSON 原文，只把 text 字段的已到达部分冒进气泡
+        if self._voice_reply_on():
+            # 语音模式：文字先出（气泡常驻到朗读结束），音频在后台按句合成，
+            # 不让合成那几秒看起来像卡死
+            text = partial_text(self._chat_buf)
+            if text:
+                self._bubble(text[:bubble_chars(self._chat_cfg)], hold_ms=0)
+            return
         text = partial_text(self._chat_buf) or "…"
         # 从头显示、按 bubble_chars 截断；用尾部切片会让前面的字不断被顶掉。
         self._bubble(text[:bubble_chars(self._chat_cfg)], hold_ms=2000)
